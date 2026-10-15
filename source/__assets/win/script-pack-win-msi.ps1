@@ -179,7 +179,8 @@ function Find-WixTool {
 
     if ($BootstrapWix) {
         Write-Host "    installing the wix dotnet tool $WixVersion"
-        & dotnet tool install --global wix --version $WixVersion
+        # Keep install messages out of the tool path returned by this function.
+        & dotnet tool install --global wix --version $WixVersion | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "dotnet tool install wix failed (exit $LASTEXITCODE)." }
         if (Test-Path $globalTool) { return $globalTool }
     }
