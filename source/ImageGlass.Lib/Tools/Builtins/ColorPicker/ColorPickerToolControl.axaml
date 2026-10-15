@@ -107,6 +107,22 @@
             LineSpacing="6"
             Orientation="Horizontal">
 
+            <!--  Selected pixel coordinates  -->
+            <StackPanel
+                MinWidth="100"
+                VerticalAlignment="Center"
+                Orientation="Horizontal"
+                Spacing="2">
+                <TextBlock Opacity="0.6" Text="XY" />
+                <ui:PhToolButton
+                    Padding="4,0"
+                    VerticalContentAlignment="Center"
+                    Click="ButtonCopy_Click"
+                    Content="{CompiledBinding #Root.SelectedCoordinates}"
+                    IsEnabled="{CompiledBinding #Root.HasSelectedPoint}"
+                    ToolTip.Tip="{CompiledBinding #Root.CopyButtonTooltipText}" />
+            </StackPanel>
+
             <StackPanel Spacing="6">
                 <!--  RGBA  -->
                 <StackPanel

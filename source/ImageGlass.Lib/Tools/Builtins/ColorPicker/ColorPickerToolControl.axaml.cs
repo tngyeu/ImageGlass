@@ -28,6 +28,7 @@ using ImageGlass.Common.Types;
 using ImageGlass.UI;
 using ImageGlass.UI.Viewer;
 using ImageGlass.UI.Windowing;
+using System.Globalization;
 using System.Text.Json;
 using System.Threading.Tasks;
 
@@ -80,6 +81,24 @@ public partial class ColorPickerToolControl : PhControl, IToolControl
     }
     public static readonly StyledProperty<Point?> SelectedPointProperty =
         AvaloniaProperty.Register<ColorPickerToolControl, Point?>(nameof(SelectedPoint));
+
+
+    /// <summary>
+    /// Gets the selected zero-based pixel coordinates for copying.
+    /// </summary>
+    public string? SelectedCoordinates => SelectedPoint is { } point
+        ? string.Create(CultureInfo.InvariantCulture, $"{(int)point.X},{(int)point.Y}")
+        : null;
+    public static readonly DirectProperty<ColorPickerToolControl, string?> SelectedCoordinatesProperty =
+        AvaloniaProperty.RegisterDirect<ColorPickerToolControl, string?>(nameof(SelectedCoordinates), i => i.SelectedCoordinates);
+
+
+    /// <summary>
+    /// Gets whether coordinates are available to copy.
+    /// </summary>
+    public bool HasSelectedPoint => SelectedPoint.HasValue;
+    public static readonly DirectProperty<ColorPickerToolControl, bool> HasSelectedPointProperty =
+        AvaloniaProperty.RegisterDirect<ColorPickerToolControl, bool>(nameof(HasSelectedPoint), i => i.HasSelectedPoint);
 
 
     /// <summary>
@@ -216,6 +235,11 @@ public partial class ColorPickerToolControl : PhControl, IToolControl
         {
             RaisePropertyChanged(SelectedTextColorProperty, default, SelectedTextColor);
             RaiseColorFormatPropertiesChanged();
+        }
+        else if (e.Property == SelectedPointProperty)
+        {
+            RaisePropertyChanged(SelectedCoordinatesProperty, default, SelectedCoordinates);
+            RaisePropertyChanged(HasSelectedPointProperty, default, HasSelectedPoint);
         }
     }
 
