@@ -123,6 +123,7 @@ public partial class MainWindowView : PhControl
 
         Core.Config.PropertyChanged -= Config_PropertyChanged;
         Core.Photos.FileWatcherChanged -= Photos_FileWatcherChanged;
+        Core.Photos.CurrentImageWatcher.Stop();
         PART_Viewer.PhotoLoading -= PART_Viewer_PhotoLoading;
         PART_Viewer.ZoomChanged -= PART_Viewer_ZoomChanged;
         PART_Viewer.NavButtonClicked -= PART_Viewer_NavButtonClicked;
@@ -320,6 +321,7 @@ public partial class MainWindowView : PhControl
         for (var i = 0; i < e.FilePaths.Count; i++)
         {
             var filePath = e.FilePaths[i];
+            if (Core.Photos.CurrentImageWatcher.IsWatching(filePath)) continue;
             var photoIndex = Core.Photos.IndexOf(filePath);
             var photo = Core.Photos.Get(photoIndex);
             if (photo is null) continue;
@@ -970,6 +972,8 @@ public partial class MainWindowView : PhControl
 
     public async Task ViewPhotoAsync(Photo? photo, bool useCache = true, bool scrollToThumbnail = true, bool resetZoom = true)
     {
+        WatchCurrentImage(photo);
+
         // Sequential mode: close the navigation gate here, not inside the post below,
         // so the next key repeat already sees a load in flight
         var isSequential = Core.Config.BrowsingMode == BrowsingMode.Sequential;

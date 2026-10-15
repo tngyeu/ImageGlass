@@ -65,6 +65,9 @@ public partial class PhotoManager
     // File system watcher
     private FileSystemWatcherEx _fileWatcher = new();
 
+    // The current image is observed independently of the licensed gallery watcher.
+    internal CurrentImageFileWatcher CurrentImageWatcher { get; } = new();
+
     // Pending delete queue processed by a background thread
     private readonly ConcurrentQueue<string> _deleteQueue = new();
     private Thread? _deleteWorkerThread;
@@ -171,6 +174,7 @@ public partial class PhotoManager
     /// </summary>
     private void DisposeFileWatcher()
     {
+        CurrentImageWatcher.Dispose();
         StopFileWatcher();
         _fileWatcher.Dispose();
     }
@@ -209,6 +213,7 @@ public partial class PhotoManager
 
     private void FileWatcher_OnCreated(object? sender, FileChangedEvent e)
     {
+        if (CurrentImageWatcher.IsWatching(e.FullPath)) return;
         if (!IsSupportedFile(e.FullPath)) return;
         if (IsExcludedFile(e.FullPath)) return;
         if (IndexOf(e.FullPath) >= 0) return;
@@ -220,6 +225,7 @@ public partial class PhotoManager
 
     private void FileWatcher_OnDeleted(object? sender, FileChangedEvent e)
     {
+        if (CurrentImageWatcher.IsWatching(e.FullPath)) return;
         if (!IsSupportedFile(e.FullPath)) return;
 
         _deleteQueue.Enqueue(e.FullPath);
@@ -228,6 +234,7 @@ public partial class PhotoManager
 
     private void FileWatcher_OnChanged(object? sender, FileChangedEvent e)
     {
+        if (CurrentImageWatcher.IsWatching(e.FullPath)) return;
         if (!IsSupportedFile(e.FullPath)) return;
 
         // if the file is not in our list, treat it as a new file
@@ -249,6 +256,9 @@ public partial class PhotoManager
     {
         var newFilePath = e.FullPath ?? "";
         var oldFilePath = e.OldFullPath ?? "";
+
+        // Replacement saves must leave the selected entry at its original path and index.
+        if (CurrentImageWatcher.IsWatching(newFilePath) || CurrentImageWatcher.IsWatching(oldFilePath)) return;
 
         // a finished save renames its staging file onto the target: that is a content change,
         // not a new file, so routing it here avoids a duplicate entry for a photo already listed
@@ -325,6 +335,7 @@ public partial class PhotoManager
         var newFilesSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         while (_pendingAdds.TryDequeue(out var path))
         {
+            if (CurrentImageWatcher.IsWatching(path)) continue;
             // avoid duplicates
             if (IndexOf(path) < 0)
             {
@@ -418,6 +429,7 @@ public partial class PhotoManager
         var changedSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         while (_pendingChanges.TryDequeue(out var path))
         {
+            if (CurrentImageWatcher.IsWatching(path)) continue;
             changedSet.Add(path);
         }
 
@@ -469,6 +481,7 @@ public partial class PhotoManager
             var deletedSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             while (_deleteQueue.TryDequeue(out var filePath))
             {
+                if (CurrentImageWatcher.IsWatching(filePath)) continue;
                 deletedSet.Add(filePath);
             }
             var deletedList = new List<string>(deletedSet);

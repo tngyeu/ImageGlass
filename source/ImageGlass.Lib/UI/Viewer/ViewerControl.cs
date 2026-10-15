@@ -809,6 +809,8 @@ public partial class ViewerControl : PhControl
     /// </summary>
     private async Task OnPhotoLoadingProgressAsync(PhotoLoadingEventArgs e)
     {
+        if (e.CancelToken.IsCancellationRequested || !ReferenceEquals(Photo, e.Photo)) return;
+
         // previewing
         if (e.State == PhotoState.Preview)
         {
@@ -952,7 +954,7 @@ public partial class ViewerControl : PhControl
     /// </summary>
     private async Task HandlePhotoLoadedAsync(PhotoLoadingEventArgs e)
     {
-        if (!ShouldLoadFullResolution) return;
+        if (!ShouldLoadFullResolution || e.CancelToken.IsCancellationRequested || !ReferenceEquals(Photo, e.Photo)) return;
 
 
         // 1. back up size of preview image
@@ -977,7 +979,7 @@ public partial class ViewerControl : PhControl
             }
 
             // cancel if requested
-            if (e.CancelToken.IsCancellationRequested)
+            if (e.CancelToken.IsCancellationRequested || !ReferenceEquals(Photo, e.Photo))
             {
                 HandleCancelLoaded(true);
                 return;
@@ -1054,7 +1056,7 @@ public partial class ViewerControl : PhControl
 
 
             // cancel if requested
-            if (e.CancelToken.IsCancellationRequested)
+            if (e.CancelToken.IsCancellationRequested || !ReferenceEquals(Photo, e.Photo))
             {
                 HandleCancelLoaded(true);
                 return;
@@ -1160,15 +1162,19 @@ public partial class ViewerControl : PhControl
         }
         finally
         {
-            // don't override VectorRenderer set by HandleVectorPhotoLoaded
-            if (SourceKind != PhotoSource.VectorRenderer)
+            // A cancelled load must not overwrite the image selected during its awaits.
+            if (!e.CancelToken.IsCancellationRequested && ReferenceEquals(Photo, e.Photo))
             {
-                SourceKind = hasSource ? PhotoSource.Native : PhotoSource.None;
-            }
+                // don't override VectorRenderer set by HandleVectorPhotoLoaded
+                if (SourceKind != PhotoSource.VectorRenderer)
+                {
+                    SourceKind = hasSource ? PhotoSource.Native : PhotoSource.None;
+                }
 
-            // raise events
-            OnPhotoLoading(e);
-            OnPhotoFrameChanged();
+                // raise events
+                OnPhotoLoading(e);
+                OnPhotoFrameChanged();
+            }
         }
 
 
@@ -1177,10 +1183,11 @@ public partial class ViewerControl : PhControl
             // no draw is coming, release any waiter
             lock (_lock)
             {
-                _firstDrawTcs?.TrySetResult();
+                if (!e.CancelToken.IsCancellationRequested && ReferenceEquals(Photo, e.Photo))
+                {
+                    _firstDrawTcs?.TrySetResult();
+                }
             }
-
-            if (userCancelled) e.Photo.Unload();
 
             imgFrame?.Dispose();
             imgFrame = null;
@@ -1192,7 +1199,7 @@ public partial class ViewerControl : PhControl
             animator?.Dispose();
             animator = null;
 
-            Refresh(userCancelled);
+            if (!e.CancelToken.IsCancellationRequested && ReferenceEquals(Photo, e.Photo)) Refresh(userCancelled);
         }
     }
 

@@ -798,11 +798,9 @@ public partial class AppAPIProvider
             }
 
 
-            // manually update the change if FileWatcher is not enabled
-            if (!Core.Config.EnableFileWatcher)
-            {
-                Core.Photos.SetFilePath(Core.Photos.CurrentIndex, newFilePath);
-            }
+            // Explicit renames update the entry directly; external replacement saves keep its path.
+            Core.Photos.SetFilePath(Core.Photos.CurrentIndex, newFilePath);
+            App.MainWindow.PART_MainView.WatchCurrentImage(Core.Photos.Current);
         }
         catch (Exception ex)
         {
