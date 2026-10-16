@@ -1276,6 +1276,9 @@ public class Lang
         new(LangId.Tool_ColorPicker_ChkShowHsvA, "Use HSV format with alpha value"), //v8.0
         new(LangId.Tool_ColorPicker_ChkShowCmykA, "Use CMYK format with alpha value"), //v10.0
         new(LangId.Tool_ColorPicker_ChkShowCIELabA, "Use CIELAB format with alpha value"), //v9.0
+        new(LangId.Tool_ColorPicker_AutoCopyCoordinates, "Auto-copy XY"), //v10.0
+        new(LangId.Tool_ColorPicker_AutoCopyCoordinates_Description, "Copy pixel coordinates when clicking the image"), //v10.0
+        new(LangId.Tool_ColorPicker_CoordinatesCopied, "Copied: {0}"), //v10.0
 
         #endregion // Tool: Color picker
 

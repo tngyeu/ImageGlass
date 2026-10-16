@@ -28,6 +28,8 @@ using ImageGlass.Common.Types;
 using ImageGlass.UI;
 using ImageGlass.UI.Viewer;
 using ImageGlass.UI.Windowing;
+using System;
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using System.Threading.Tasks;
@@ -36,6 +38,8 @@ namespace ImageGlass.Tools;
 
 public partial class ColorPickerToolControl : PhControl, IToolControl
 {
+    private int _copyMessageVersion;
+
     public static string TOOL_ID => "Tool_ColorPicker";
     public string ToolId => TOOL_ID;
     public bool HasSettingsUI => true;
@@ -89,8 +93,6 @@ public partial class ColorPickerToolControl : PhControl, IToolControl
     public string? SelectedCoordinates => SelectedPoint is { } point
         ? string.Create(CultureInfo.InvariantCulture, $"{(int)point.X},{(int)point.Y}")
         : null;
-    public static readonly DirectProperty<ColorPickerToolControl, string?> SelectedCoordinatesProperty =
-        AvaloniaProperty.RegisterDirect<ColorPickerToolControl, string?>(nameof(SelectedCoordinates), i => i.SelectedCoordinates);
 
 
     /// <summary>
@@ -99,6 +101,41 @@ public partial class ColorPickerToolControl : PhControl, IToolControl
     public bool HasSelectedPoint => SelectedPoint.HasValue;
     public static readonly DirectProperty<ColorPickerToolControl, bool> HasSelectedPointProperty =
         AvaloniaProperty.RegisterDirect<ColorPickerToolControl, bool>(nameof(HasSelectedPoint), i => i.HasSelectedPoint);
+
+
+    /// <summary>
+    /// Gets, sets whether selecting a pixel also copies its coordinates.
+    /// </summary>
+    public bool AutoCopyCoordinates
+    {
+        get => Options.AutoCopyCoordinates;
+        set
+        {
+            var oldValue = Options.AutoCopyCoordinates;
+            if (oldValue == value) return;
+            Options.AutoCopyCoordinates = value;
+            RaisePropertyChanged(AutoCopyCoordinatesProperty, oldValue, value);
+
+            // Keep the default dictionary before the registry updates it on first use.
+            Core.Config.ToolSettings = Core.Config.ToolSettings;
+            ToolRegistry.SaveToolSettings(this);
+        }
+    }
+    public static readonly DirectProperty<ColorPickerToolControl, bool> AutoCopyCoordinatesProperty =
+        AvaloniaProperty.RegisterDirect<ColorPickerToolControl, bool>(nameof(AutoCopyCoordinates), i => i.AutoCopyCoordinates,
+            (i, value) => i.AutoCopyCoordinates = value);
+
+
+    /// <summary>
+    /// Gets the temporary confirmation after copying coordinates.
+    /// </summary>
+    public string? CoordinatesCopyMessage
+    {
+        get => GetValue(CoordinatesCopyMessageProperty);
+        private set => SetValue(CoordinatesCopyMessageProperty, value);
+    }
+    public static readonly StyledProperty<string?> CoordinatesCopyMessageProperty =
+        AvaloniaProperty.Register<ColorPickerToolControl, string?>(nameof(CoordinatesCopyMessage));
 
 
     /// <summary>
@@ -218,6 +255,8 @@ public partial class ColorPickerToolControl : PhControl, IToolControl
     protected override void OnUnloaded(RoutedEventArgs e)
     {
         base.OnUnloaded(e);
+        _copyMessageVersion++;
+        CoordinatesCopyMessage = null;
         Viewer.ViewerPointerMoved -= Viewer_ViewerPointerMoved;
         Viewer.ViewerPointerPressed -= Viewer_ViewerPointerPressed;
     }
@@ -238,7 +277,6 @@ public partial class ColorPickerToolControl : PhControl, IToolControl
         }
         else if (e.Property == SelectedPointProperty)
         {
-            RaisePropertyChanged(SelectedCoordinatesProperty, default, SelectedCoordinates);
             RaisePropertyChanged(HasSelectedPointProperty, default, HasSelectedPoint);
         }
     }
@@ -249,6 +287,14 @@ public partial class ColorPickerToolControl : PhControl, IToolControl
         base.OnIgLanguageChanged();
 
         CopyButtonTooltipText = Core.Lang[LangId._Copy];
+        PART_ChkAutoCopyCoordinates.Content = Core.Lang[LangId.Tool_ColorPicker_AutoCopyCoordinates];
+        ToolTip.SetTip(PART_ChkAutoCopyCoordinates, Core.Lang[LangId.Tool_ColorPicker_AutoCopyCoordinates_Description]);
+    }
+
+
+    private async void ButtonCopyCoordinates_Click(object? sender, RoutedEventArgs e)
+    {
+        await CopySelectedCoordinatesAsync();
     }
 
 
@@ -284,6 +330,11 @@ public partial class ColorPickerToolControl : PhControl, IToolControl
 
         SelectedPoint = e.SourcePoint.ToPoint(1);
         SelectedColor = sender.GetColorAt(e.SourcePoint.X, e.SourcePoint.Y);
+
+        if (AutoCopyCoordinates && e.Point.Properties.IsLeftButtonPressed)
+        {
+            _ = CopySelectedCoordinatesAsync();
+        }
     }
 
 
@@ -292,6 +343,27 @@ public partial class ColorPickerToolControl : PhControl, IToolControl
 
 
     #region Control Methods
+
+    private async Task CopySelectedCoordinatesAsync()
+    {
+        if (SelectedCoordinates is not { } coordinates) return;
+        if (TopLevel.GetTopLevel(this)?.Clipboard is not { } clipboard) return;
+
+        try
+        {
+            await clipboard.SetTextAsync(coordinates);
+            if (!IsLoaded) return;
+
+            var version = ++_copyMessageVersion;
+            CoordinatesCopyMessage = string.Format(Core.Lang[LangId.Tool_ColorPicker_CoordinatesCopied], coordinates);
+            await Task.Delay(1500);
+            if (version == _copyMessageVersion) CoordinatesCopyMessage = null;
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"❌❌❌ {nameof(CopySelectedCoordinatesAsync)}: {ex.Message}");
+        }
+    }
 
     /// <summary>
     /// Determines the appropriate text color to use based on the specified background color.
@@ -347,7 +419,9 @@ public partial class ColorPickerToolControl : PhControl, IToolControl
         var settings = jsonEl?.Deserialize(ColorPickerConfigJsonContext.Default.ColorPickerConfig);
         if (settings is not null)
         {
+            var oldAutoCopyCoordinates = AutoCopyCoordinates;
             Settings = settings;
+            RaisePropertyChanged(AutoCopyCoordinatesProperty, oldAutoCopyCoordinates, AutoCopyCoordinates);
         }
     }
 
@@ -374,6 +448,7 @@ public partial class ColorPickerToolControl : PhControl, IToolControl
 
         if (result == DialogExitCode.OK)
         {
+            window.ResultConfig.AutoCopyCoordinates = AutoCopyCoordinates;
             Settings = window.ResultConfig;
             RaiseColorFormatPropertiesChanged();
         }

@@ -71,6 +71,26 @@
                 </StackPanel.Background>
 
 
+                <!--  Selected color and coordinates  -->
+                <ui:PhToolButton
+                    x:Name="PART_BtnCopyCoordinates"
+                    MinWidth="100"
+                    Padding="4"
+                    HorizontalContentAlignment="Center"
+                    VerticalContentAlignment="Center"
+                    Background="{CompiledBinding #Root.SelectedColor, Converter={StaticResource ColorToBrushConverter}}"
+                    Click="ButtonCopyCoordinates_Click"
+                    IsEnabled="{CompiledBinding #Root.HasSelectedPoint}"
+                    ToolTip.Tip="{CompiledBinding #Root.CopyButtonTooltipText}">
+                    <TextBlock
+                        VerticalAlignment="Center"
+                        FontSize="{x:Static, tp:Const.FONT_SIZE_SMALL}"
+                        Foreground="{CompiledBinding #Root.SelectedTextColor, Converter={StaticResource ColorToBrushConverter}}"
+                        Text="{CompiledBinding #Root.SelectedPoint}"
+                        TextAlignment="Center" />
+                </ui:PhToolButton>
+                <Border Width="1" Background="{DynamicResource IG_BorderControlBrush}" />
+
                 <!--  Current color  -->
                 <Border
                     MinWidth="100"
@@ -83,20 +103,6 @@
                         Text="{CompiledBinding #Root.CurrentPoint}"
                         TextAlignment="Center" />
                 </Border>
-                <Border Width="1" Background="{DynamicResource IG_BorderControlBrush}" />
-
-                <!--  Selected color  -->
-                <Border
-                    MinWidth="100"
-                    Padding="4"
-                    Background="{CompiledBinding #Root.SelectedColor, Converter={StaticResource ColorToBrushConverter}}">
-                    <TextBlock
-                        VerticalAlignment="Center"
-                        FontSize="{x:Static, tp:Const.FONT_SIZE_SMALL}"
-                        Foreground="{CompiledBinding #Root.SelectedTextColor, Converter={StaticResource ColorToBrushConverter}}"
-                        Text="{CompiledBinding #Root.SelectedPoint}"
-                        TextAlignment="Center" />
-                </Border>
             </StackPanel>
         </Border>
 
@@ -107,20 +113,17 @@
             LineSpacing="6"
             Orientation="Horizontal">
 
-            <!--  Selected pixel coordinates  -->
+            <!--  Coordinate copy options and feedback  -->
             <StackPanel
-                MinWidth="100"
+                MinWidth="150"
                 VerticalAlignment="Center"
-                Orientation="Horizontal"
                 Spacing="2">
-                <TextBlock Opacity="0.6" Text="XY" />
-                <ui:PhToolButton
-                    Padding="4,0"
-                    VerticalContentAlignment="Center"
-                    Click="ButtonCopy_Click"
-                    Content="{CompiledBinding #Root.SelectedCoordinates}"
-                    IsEnabled="{CompiledBinding #Root.HasSelectedPoint}"
-                    ToolTip.Tip="{CompiledBinding #Root.CopyButtonTooltipText}" />
+                <CheckBox
+                    x:Name="PART_ChkAutoCopyCoordinates"
+                    IsChecked="{CompiledBinding #Root.AutoCopyCoordinates, Mode=TwoWay}" />
+                <TextBlock
+                    FontSize="{x:Static, tp:Const.FONT_SIZE_SMALL}"
+                    Text="{CompiledBinding #Root.CoordinatesCopyMessage}" />
             </StackPanel>
 
             <StackPanel Spacing="6">

@@ -31,6 +31,19 @@ public partial class ColorPickerConfigJsonContext : JsonSerializerContext { }
 /// </summary>
 public class ColorPickerConfig() : PhReactive
 {
+    /// <summary>
+    /// Gets, sets whether clicking an image pixel copies its coordinates.
+    /// </summary>
+    public bool AutoCopyCoordinates
+    {
+        get; set
+        {
+            if (field == value) return;
+            field = value;
+            _ = OnPropertyChanged();
+        }
+    } = false;
+
 
     /// <summary>
     /// Gets, sets option to show alpha value of RGB code.
