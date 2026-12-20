@@ -29,8 +29,10 @@ namespace ImageGlass.Common.Photoing;
 
 public partial class PhotoManager
 {
-    private FileSystemWatcher? _newImages;
+    private volatile FileSystemWatcher? _newImages;
     private readonly Dictionary<string, CancellationTokenSource> _pendingImages = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, long> _pendingDeletes = new(StringComparer.OrdinalIgnoreCase);
+    private DispatcherTimer? _deleteTimer;
 
 
     /// <summary>
@@ -42,6 +44,8 @@ public partial class PhotoManager
 
         _newImages?.Dispose();
         _newImages = null;
+        _deleteTimer?.Stop();
+        _pendingDeletes.Clear();
         if (_pendingImages.Count > 0)
         {
             foreach (var pending in _pendingImages.Values.ToArray()) pending.Cancel();
@@ -56,6 +60,7 @@ public partial class PhotoManager
                 NotifyFilter = NotifyFilters.FileName | NotifyFilters.Size | NotifyFilters.LastWrite,
             };
             _newImages.Created += NewImageChanged;
+            _newImages.Deleted += NewImageChanged;
             _newImages.Renamed += NewImageChanged;
             _newImages.Changed += NewImageChanged;
             _newImages.EnableRaisingEvents = true;
@@ -83,11 +88,20 @@ public partial class PhotoManager
     private void NewImageChanged(object sender, FileSystemEventArgs e)
     {
         var path = e.FullPath;
-        if (IndexOf(path) >= 0) return;
+        if (e.ChangeType == WatcherChangeTypes.Changed && IndexOf(path) >= 0) return;
 
         Dispatcher.UIThread.Post(() =>
         {
-            if (sender != _newImages || IndexOf(path) >= 0 || !IsSupportedFile(path)
+            if (sender != _newImages) return;
+            if (e is RenamedEventArgs renamed) QueueMissingImage(renamed.OldFullPath);
+            if (e.ChangeType == WatcherChangeTypes.Deleted)
+            {
+                QueueMissingImage(path);
+                return;
+            }
+
+            _pendingDeletes.Remove(path);
+            if (IndexOf(path) >= 0 || !IsSupportedFile(path)
                 || GalleryWatcherCovers(_newImages.Path) || CurrentImageWatcher.IsWatching(path)) return;
 
             if (_pendingImages.Remove(path, out var previous)) previous.Cancel();
@@ -95,6 +109,57 @@ public partial class PhotoManager
             _pendingImages[path] = pending;
             _ = AppendWhenReadyAsync(path, pending);
         });
+    }
+
+
+    private bool WatchesImageFolder(string path)
+    {
+        var watcher = _newImages;
+        return watcher is not null && string.Equals(watcher.Path, Path.GetDirectoryName(path),
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+    }
+
+
+    private void QueueMissingImage(string path)
+    {
+        if (_pendingImages.Remove(path, out var pending)) pending.Cancel();
+        if (IndexOf(path) < 0) return;
+
+        // Editors may remove the target before renaming a temporary file into place.
+        _pendingDeletes[path] = Environment.TickCount64 + 2000;
+        if (_deleteTimer is null)
+        {
+            _deleteTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
+            _deleteTimer.Tick += (_, _) => ConfirmMissingImages();
+        }
+        _deleteTimer.Start();
+    }
+
+
+    private void ConfirmMissingImages()
+    {
+        var now = Environment.TickCount64;
+        var missing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (path, deadline) in _pendingDeletes)
+        {
+            if (deadline > now) continue;
+            _pendingDeletes.Remove(path);
+            if (IndexOf(path) < 0) continue;
+
+            try
+            {
+                _ = File.GetAttributes(path);
+            }
+            catch (FileNotFoundException)
+            {
+                missing.Add(path);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        if (_pendingDeletes.Count == 0) _deleteTimer?.Stop();
+        if (missing.Count > 0) RemoveDeletedImages(missing);
     }
 
 

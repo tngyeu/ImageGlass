@@ -226,6 +226,7 @@ public partial class PhotoManager
 
     private void FileWatcher_OnDeleted(object? sender, FileChangedEvent e)
     {
+        if (WatchesImageFolder(e.FullPath)) return;
         if (CurrentImageWatcher.IsWatching(e.FullPath)) return;
         if (!IsSupportedFile(e.FullPath)) return;
 
@@ -278,6 +279,7 @@ public partial class PhotoManager
         // old was supported, new is not -> treat as delete
         if (oldSupported && !newSupported)
         {
+            if (WatchesImageFolder(oldFilePath)) return;
             _deleteQueue.Enqueue(oldFilePath);
             return;
         }
@@ -485,68 +487,70 @@ public partial class PhotoManager
                 if (CurrentImageWatcher.IsWatching(filePath)) continue;
                 deletedSet.Add(filePath);
             }
-            var deletedList = new List<string>(deletedSet);
+            if (deletedSet.Count > 0) RemoveDeletedImages(deletedSet);
+        }
+    }
 
-            if (deletedList.Count == 0) continue;
 
+    private void RemoveDeletedImages(HashSet<string> deletedSet)
+    {
+        var deletedList = new List<string>(deletedSet);
+        string currentFilePath;
+        int currentIndex;
+        lock (_lock)
+        {
+            currentIndex = CurrentIndex;
+            currentFilePath = CurrentFilePath;
+        }
 
-            string currentFilePath;
-            int currentIndex;
-            lock (_lock)
-            {
-                currentIndex = CurrentIndex;
-                currentFilePath = CurrentFilePath;
-            }
+        // check if the currently viewed photo was deleted
+        var currentWasDeleted = deletedSet.Contains(currentFilePath);
+        var affectedCurrentFilePath = currentWasDeleted ? currentFilePath : null;
 
-            // check if the currently viewed photo was deleted
-            var currentWasDeleted = deletedSet.Contains(currentFilePath);
-            var affectedCurrentFilePath = currentWasDeleted ? currentFilePath : null;
-
-            // deletions ahead of the current photo shift the slot its successor lands in
-            var deletedBeforeCurrent = 0;
-            if (currentWasDeleted)
-            {
-                foreach (var filePath in deletedList)
-                {
-                    var index = IndexOf(filePath);
-                    if (index >= 0 && index < currentIndex) deletedBeforeCurrent++;
-                }
-            }
-
-            // remove from list
-            var removedAny = false;
+        // deletions ahead of the current photo shift the slot its successor lands in
+        var deletedBeforeCurrent = 0;
+        if (currentWasDeleted)
+        {
             foreach (var filePath in deletedList)
             {
-                if (IndexOf(filePath) < 0) continue;
-
-                Remove(filePath);
-                removedAny = true;
+                var index = IndexOf(filePath);
+                if (index >= 0 && index < currentIndex) deletedBeforeCurrent++;
             }
-
-            if (removedAny)
-            {
-                // Remove() never touches the selection, so re-anchor it: the surviving current photo's
-                // new index, else the slot its successor shifted into (Count when it had none)
-                lock (_lock)
-                {
-                    _currentIndex = currentWasDeleted
-                        ? Math.Min(currentIndex - deletedBeforeCurrent, (int)Count)
-                        : IndexOf(currentFilePath);
-                }
-
-                // removals shifted indexes, so cache index tracking no longer maps to the right photos
-                lock (_cacheLock)
-                {
-                    _cachedIndexes.Clear();
-                }
-            }
-
-            FileWatcherChanged?.Invoke(this, new FileWatcherChangedEventArgs(
-                ChangeType.DELETED,
-                deletedList,
-                null,
-                affectedCurrentFilePath));
         }
+
+        // remove from list
+        var removedAny = false;
+        foreach (var filePath in deletedList)
+        {
+            if (IndexOf(filePath) < 0) continue;
+
+            Remove(filePath);
+            removedAny = true;
+        }
+
+        if (removedAny)
+        {
+            // Remove() never touches the selection, so re-anchor it: the surviving current photo's
+            // new index, else the slot its successor shifted into (Count when it had none)
+            lock (_lock)
+            {
+                _currentIndex = currentWasDeleted
+                    ? Math.Min(currentIndex - deletedBeforeCurrent, (int)Count)
+                    : IndexOf(currentFilePath);
+            }
+
+            // removals shifted indexes, so cache index tracking no longer maps to the right photos
+            lock (_cacheLock)
+            {
+                _cachedIndexes.Clear();
+            }
+        }
+
+        FileWatcherChanged?.Invoke(this, new FileWatcherChangedEventArgs(
+            ChangeType.DELETED,
+            deletedList,
+            null,
+            affectedCurrentFilePath));
     }
 
     #endregion // Batch processors
