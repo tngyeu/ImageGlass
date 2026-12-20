@@ -18,6 +18,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Media;
@@ -129,7 +130,7 @@ public partial class ColorPickerToolControl : PhControl, IToolControl
 
 
     /// <summary>
-    /// Gets the temporary confirmation after copying coordinates.
+    /// Gets the temporary confirmation after copying a selected pixel value.
     /// </summary>
     public string? CoordinatesCopyMessage
     {
@@ -238,6 +239,9 @@ public partial class ColorPickerToolControl : PhControl, IToolControl
     public ColorPickerToolControl()
     {
         InitializeComponent();
+
+        // TextBox handles pointer presses during text selection.
+        PART_JavaRgb.AddHandler(PointerPressedEvent, JavaRgb_PointerPressed, RoutingStrategies.Tunnel);
     }
 
 
@@ -302,9 +306,18 @@ public partial class ColorPickerToolControl : PhControl, IToolControl
     }
 
 
+    private void JavaRgb_PointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (HasSelectedPoint && e.GetCurrentPoint(PART_JavaRgb).Properties.PointerUpdateKind == PointerUpdateKind.LeftButtonPressed)
+        {
+            _ = CopyWithFeedbackAsync(PART_JavaRgb.Text);
+        }
+    }
+
+
     private async void ButtonCopyCoordinates_Click(object? sender, RoutedEventArgs e)
     {
-        await CopySelectedCoordinatesAsync();
+        await CopyWithFeedbackAsync(SelectedCoordinates);
     }
 
 
@@ -343,7 +356,7 @@ public partial class ColorPickerToolControl : PhControl, IToolControl
 
         if (AutoCopyCoordinates && e.Point.Properties.IsLeftButtonPressed)
         {
-            _ = CopySelectedCoordinatesAsync();
+            _ = CopyWithFeedbackAsync(SelectedCoordinates);
         }
     }
 
@@ -354,24 +367,24 @@ public partial class ColorPickerToolControl : PhControl, IToolControl
 
     #region Control Methods
 
-    private async Task CopySelectedCoordinatesAsync()
+    private async Task CopyWithFeedbackAsync(string? value)
     {
-        if (SelectedCoordinates is not { } coordinates) return;
+        if (string.IsNullOrEmpty(value)) return;
         if (TopLevel.GetTopLevel(this)?.Clipboard is not { } clipboard) return;
 
         try
         {
-            await clipboard.SetTextAsync(coordinates);
+            await clipboard.SetTextAsync(value);
             if (!IsLoaded) return;
 
             var version = ++_copyMessageVersion;
-            CoordinatesCopyMessage = string.Format(Core.Lang[LangId.Tool_ColorPicker_CoordinatesCopied], coordinates);
+            CoordinatesCopyMessage = string.Format(Core.Lang[LangId.Tool_ColorPicker_CoordinatesCopied], value);
             await Task.Delay(1500);
             if (version == _copyMessageVersion) CoordinatesCopyMessage = null;
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"❌❌❌ {nameof(CopySelectedCoordinatesAsync)}: {ex.Message}");
+            Debug.WriteLine($"❌❌❌ {nameof(CopyWithFeedbackAsync)}: {ex.Message}");
         }
     }
 

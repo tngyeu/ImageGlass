@@ -120,7 +120,10 @@
                     MinWidth="120"
                     Padding="6,2"
                     FontFamily="{x:Static tp:Const.FONT_CODE}"
-                    IsReadOnly="True" />
+                    Cursor="Hand"
+                    IsEnabled="{CompiledBinding #Root.HasSelectedPoint}"
+                    IsReadOnly="True"
+                    ToolTip.Tip="{CompiledBinding #Root.CopyButtonTooltipText}" />
             </StackPanel>
 
             <!--  Coordinate copy options and feedback  -->
