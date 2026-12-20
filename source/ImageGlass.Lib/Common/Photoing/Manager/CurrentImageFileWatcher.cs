@@ -180,7 +180,7 @@ internal sealed class CurrentImageFileWatcher : PhDisposable
     }
 
 
-    private static async Task<bool> IsFileReadyAsync(string filePath, CancellationToken token)
+    internal static async Task<bool> IsFileReadyAsync(string filePath, CancellationToken token)
     {
         var before = new FileInfo(filePath);
         var length = before.Length;

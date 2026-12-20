@@ -139,6 +139,7 @@ public partial class MainWindowView : PhControl
         Core.Config.PropertyChanged -= Config_PropertyChanged;
         Core.Photos.FileWatcherChanged -= Photos_FileWatcherChanged;
         Core.Photos.CurrentImageWatcher.Stop();
+        Core.Photos.WatchNewImages(null);
         PART_Viewer.PhotoLoading -= PART_Viewer_PhotoLoading;
         PART_Viewer.ZoomChanged -= PART_Viewer_ZoomChanged;
         PART_Viewer.NavButtonClicked -= PART_Viewer_NavButtonClicked;
@@ -974,7 +975,7 @@ public partial class MainWindowView : PhControl
         var isEmptyList = Core.Photos.Count == 0;
 
         // add files to list
-        Core.Photos.Add(e.Results);
+        Core.Photos.Add(e.Results.Where(entry => Core.Photos.IndexOf(entry.FilePath) < 0));
 
 
         // display the last file in a folder; re-applied on every batch, so it settles on the

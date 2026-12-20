@@ -1,0 +1,140 @@
+/*
+ImageGlass - A Fast, Seamless Photo Viewer
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
+Project homepage: https://imageglass.org
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+*/
+using Avalonia.Threading;
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace ImageGlass.Common.Photoing;
+
+public partial class PhotoManager
+{
+    private FileSystemWatcher? _newImages;
+    private readonly Dictionary<string, CancellationTokenSource> _pendingImages = new(StringComparer.OrdinalIgnoreCase);
+
+
+    /// <summary>
+    /// Follows the displayed folder without changing the selection or sorting the gallery.
+    /// </summary>
+    internal void WatchNewImages(string? directory)
+    {
+        if (_newImages?.Path == directory) return;
+
+        _newImages?.Dispose();
+        _newImages = null;
+        if (_pendingImages.Count > 0)
+        {
+            foreach (var pending in _pendingImages.Values.ToArray()) pending.Cancel();
+        }
+        _pendingImages.Clear();
+        if (string.IsNullOrEmpty(directory) || IsDisposed) return;
+
+        try
+        {
+            _newImages = new FileSystemWatcher(directory)
+            {
+                NotifyFilter = NotifyFilters.FileName | NotifyFilters.Size | NotifyFilters.LastWrite,
+            };
+            _newImages.Created += NewImageChanged;
+            _newImages.Renamed += NewImageChanged;
+            _newImages.Changed += NewImageChanged;
+            _newImages.EnableRaisingEvents = true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            _newImages?.Dispose();
+            _newImages = null;
+            Debug.WriteLine(ex.Message);
+        }
+    }
+
+
+    private bool GalleryWatcherCovers(string directory)
+    {
+        var root = FileWatcherFolderPath;
+        if (string.IsNullOrEmpty(root)) return false;
+
+        var relative = Path.GetRelativePath(root, directory);
+        return relative == "." || (_fileWatcher.IncludeSubdirectories && !Path.IsPathRooted(relative)
+            && relative != ".." && !relative.StartsWith($"..{Path.DirectorySeparatorChar}", StringComparison.Ordinal));
+    }
+
+
+    private void NewImageChanged(object sender, FileSystemEventArgs e)
+    {
+        var path = e.FullPath;
+        if (IndexOf(path) >= 0) return;
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (sender != _newImages || IndexOf(path) >= 0 || !IsSupportedFile(path)
+                || GalleryWatcherCovers(_newImages.Path) || CurrentImageWatcher.IsWatching(path)) return;
+
+            if (_pendingImages.Remove(path, out var previous)) previous.Cancel();
+            var pending = new CancellationTokenSource();
+            _pendingImages[path] = pending;
+            _ = AppendWhenReadyAsync(path, pending);
+        });
+    }
+
+
+    private async Task AppendWhenReadyAsync(string path, CancellationTokenSource pending)
+    {
+        var token = pending.Token;
+        try
+        {
+            await Task.Delay(250, token);
+            for (var attempt = 0; attempt < 8; attempt++)
+            {
+                try
+                {
+                    if (await Task.Run(() => CurrentImageFileWatcher.IsFileReadyAsync(path, token), token))
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (_newImages is null || GalleryWatcherCovers(_newImages.Path)
+                            || BHelper.IsPathSkippedByAttributes(path, Core.Config.EnableHiddenImagesLoading)
+                            || !File.Exists(path) || CurrentImageWatcher.IsWatching(path)) return;
+
+                        lock (_lock)
+                        {
+                            if (IndexOf(path) < 0) Add(path);
+                        }
+                        return;
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // The producer may still hold the file open.
+                }
+
+                await Task.Delay(150, token);
+            }
+        }
+        catch (OperationCanceledException) { }
+        finally
+        {
+            if (_pendingImages.GetValueOrDefault(path) == pending) _pendingImages.Remove(path);
+            pending.Dispose();
+        }
+    }
+}

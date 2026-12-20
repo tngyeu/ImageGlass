@@ -102,6 +102,7 @@ public partial class PhotoManager
 
 
         // 4. reset the list, MUST be after getting distinct dirs
+        if (reloadInitPhoto) WatchNewImages(null);
         Clear(excludeFromDisposal: preservedPhoto);
         DistinctDirs = inputPaths.DirPaths;
 

@@ -32,6 +32,7 @@ public partial class MainWindowView
     internal void WatchCurrentImage(Photo? photo)
     {
         Core.Photos.CurrentImageWatcher.Watch(photo?.FilePath, ReloadCurrentImageAsync);
+        Core.Photos.WatchNewImages(photo?.DirPath);
     }
 
 

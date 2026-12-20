@@ -175,6 +175,7 @@ public partial class PhotoManager
     private void DisposeFileWatcher()
     {
         CurrentImageWatcher.Dispose();
+        WatchNewImages(null);
         StopFileWatcher();
         _fileWatcher.Dispose();
     }
@@ -341,7 +342,7 @@ public partial class PhotoManager
         {
             if (CurrentImageWatcher.IsWatching(path)) continue;
             // avoid duplicates
-            if (IndexOf(path) < 0)
+            if (IndexOf(path) < 0 && File.Exists(path))
             {
                 newFilesSet.Add(path);
             }
@@ -394,13 +395,10 @@ public partial class PhotoManager
             if (!newFilesSet.Contains(filePath)) continue;
 
             // clamp to valid range (list may have shifted from prior inserts)
-            int insertIndex;
             lock (_lock)
             {
-                insertIndex = Math.Min(i, (int)Count);
+                if (IndexOf(filePath) < 0) Add(filePath, Math.Min(i, (int)Count));
             }
-
-            Add(filePath, insertIndex);
         }
 
         // insertions shifted indexes, so clear cache index tracking;
