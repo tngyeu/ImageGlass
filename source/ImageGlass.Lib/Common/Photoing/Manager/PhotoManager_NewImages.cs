@@ -17,6 +17,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 using Avalonia.Threading;
+using D2Phap.FileWatcherEx;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -180,9 +181,17 @@ public partial class PhotoManager
                             || BHelper.IsPathSkippedByAttributes(path, Core.Config.EnableHiddenImagesLoading)
                             || !File.Exists(path) || CurrentImageWatcher.IsWatching(path)) return;
 
+                        bool wasEmpty;
                         lock (_lock)
                         {
-                            if (IndexOf(path) < 0) Add(path);
+                            if (IndexOf(path) >= 0) return;
+                            wasEmpty = Count == 0;
+                            Add(path);
+                        }
+
+                        if (wasEmpty)
+                        {
+                            FileWatcherChanged?.Invoke(this, new FileWatcherChangedEventArgs(ChangeType.CREATED, [path]));
                         }
                         return;
                     }

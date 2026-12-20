@@ -1203,7 +1203,7 @@ public partial class AppAPIProvider
     /// <summary>
     /// Views the photo taking over from the current one after it was deleted or moved out of the list.
     /// </summary>
-    public static void ViewPhotoAfterCurrentRemoved()
+    public static void ViewPhotoAfterCurrentRemoved(MainWindowView? watchingView = null)
     {
         var canLoopBack = Core.Config.EnableSlideshow
             ? Core.Config.EnableLoopSlideshow
@@ -1217,7 +1217,8 @@ public partial class AppAPIProvider
             Core.API.IG_ToggleSlideshow(false);
         }
 
-        _ = App.MainWindow.PART_MainView.ViewPhotoAsync(photo);
+        var view = watchingView ?? App.MainWindow.PART_MainView;
+        _ = view.ViewPhotoAsync(photo, keepWatchingFolder: watchingView is not null);
     }
 
 

@@ -57,6 +57,7 @@ public partial class MainWindowView : PhControl
 
     // land on the last photo of the list being searched (backward folder switch)
     private bool _selectLastOnSearch;
+    private bool _waitingForFirstImage;
 
     // the message's own margin, before it is inset to keep clear of the image info bar
     private Thickness _messageMargin;
@@ -139,6 +140,7 @@ public partial class MainWindowView : PhControl
         Core.Config.PropertyChanged -= Config_PropertyChanged;
         Core.Photos.FileWatcherChanged -= Photos_FileWatcherChanged;
         Core.Photos.CurrentImageWatcher.Stop();
+        _waitingForFirstImage = false;
         Core.Photos.WatchNewImages(null);
         PART_Viewer.PhotoLoading -= PART_Viewer_PhotoLoading;
         PART_Viewer.ZoomChanged -= PART_Viewer_ZoomChanged;
@@ -264,6 +266,12 @@ public partial class MainWindowView : PhControl
         // we only need to scroll/display the last added file if the user opted in.
         if (e.FilePaths.Count == 0) return;
 
+        if (_waitingForFirstImage)
+        {
+            if (Core.Photos.Select(0) is { } first) _ = ViewPhotoAsync(first);
+            return;
+        }
+
         // scroll gallery to the newly added file if configured
         if (Core.Config.EnableAutoOpenNewAddedImage)
         {
@@ -292,7 +300,7 @@ public partial class MainWindowView : PhControl
         // if the currently viewed photo was deleted
         if (!string.IsNullOrEmpty(e.AffectedCurrentFilePath))
         {
-            AppAPIProvider.ViewPhotoAfterCurrentRemoved();
+            AppAPIProvider.ViewPhotoAfterCurrentRemoved(this);
         }
         else
         {
@@ -1029,9 +1037,11 @@ public partial class MainWindowView : PhControl
 
 
     public async Task ViewPhotoAsync(Photo? photo, bool useCache = true, bool scrollToThumbnail = true, bool resetZoom = true,
-        TransitionRequest? transition = null)
+        TransitionRequest? transition = null, bool keepWatchingFolder = false)
     {
-        WatchCurrentImage(photo);
+        _waitingForFirstImage = photo is null && keepWatchingFolder;
+        if (_waitingForFirstImage) Core.Photos.CurrentImageWatcher.Stop();
+        else WatchCurrentImage(photo);
 
         // Sequential mode: close the navigation gate here, not inside the post below,
         // so the next key repeat already sees a load in flight
