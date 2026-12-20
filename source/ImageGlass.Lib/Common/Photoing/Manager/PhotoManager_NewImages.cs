@@ -31,7 +31,9 @@ namespace ImageGlass.Common.Photoing;
 public partial class PhotoManager
 {
     private volatile FileSystemWatcher? _newImages;
-    private readonly Dictionary<string, CancellationTokenSource> _pendingImages = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (CancellationTokenSource Source, long Order)> _pendingImages = new(StringComparer.OrdinalIgnoreCase);
+    private long _arrivalOrder;
+    private long _latestReadyOrder;
     private readonly Dictionary<string, long> _pendingDeletes = new(StringComparer.OrdinalIgnoreCase);
     private DispatcherTimer? _deleteTimer;
 
@@ -49,7 +51,7 @@ public partial class PhotoManager
         _pendingDeletes.Clear();
         if (_pendingImages.Count > 0)
         {
-            foreach (var pending in _pendingImages.Values.ToArray()) pending.Cancel();
+            foreach (var pending in _pendingImages.Values.ToArray()) pending.Source.Cancel();
         }
         _pendingImages.Clear();
         if (string.IsNullOrEmpty(directory) || IsDisposed) return;
@@ -105,10 +107,16 @@ public partial class PhotoManager
             if (IndexOf(path) >= 0 || !IsSupportedFile(path)
                 || GalleryWatcherCovers(_newImages.Path) || CurrentImageWatcher.IsWatching(path)) return;
 
-            if (_pendingImages.Remove(path, out var previous)) previous.Cancel();
+            // Repeated writes to a pending file do not make it a newer arrival.
+            var order = ++_arrivalOrder;
+            if (_pendingImages.Remove(path, out var previous))
+            {
+                previous.Source.Cancel();
+                order = previous.Order;
+            }
             var pending = new CancellationTokenSource();
-            _pendingImages[path] = pending;
-            _ = AppendWhenReadyAsync(path, pending);
+            _pendingImages[path] = (pending, order);
+            _ = AppendWhenReadyAsync(path, pending, order);
         });
     }
 
@@ -123,7 +131,7 @@ public partial class PhotoManager
 
     private void QueueMissingImage(string path)
     {
-        if (_pendingImages.Remove(path, out var pending)) pending.Cancel();
+        if (_pendingImages.Remove(path, out var pending)) pending.Source.Cancel();
         if (IndexOf(path) < 0) return;
 
         // Editors may remove the target before renaming a temporary file into place.
@@ -164,7 +172,7 @@ public partial class PhotoManager
     }
 
 
-    private async Task AppendWhenReadyAsync(string path, CancellationTokenSource pending)
+    private async Task AppendWhenReadyAsync(string path, CancellationTokenSource pending, long order)
     {
         var token = pending.Token;
         try
@@ -189,7 +197,9 @@ public partial class PhotoManager
                             Add(path);
                         }
 
-                        if (wasEmpty)
+                        var newest = order > _latestReadyOrder;
+                        if (newest) _latestReadyOrder = order;
+                        if (wasEmpty || (newest && Core.Config.FollowNewestImage))
                         {
                             FileWatcherChanged?.Invoke(this, new FileWatcherChangedEventArgs(ChangeType.CREATED, [path]));
                         }
@@ -207,7 +217,7 @@ public partial class PhotoManager
         catch (OperationCanceledException) { }
         finally
         {
-            if (_pendingImages.GetValueOrDefault(path) == pending) _pendingImages.Remove(path);
+            if (_pendingImages.GetValueOrDefault(path).Source == pending) _pendingImages.Remove(path);
             pending.Dispose();
         }
     }

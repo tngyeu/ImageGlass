@@ -266,14 +266,14 @@ public partial class MainWindowView : PhControl
         // we only need to scroll/display the last added file if the user opted in.
         if (e.FilePaths.Count == 0) return;
 
-        if (_waitingForFirstImage)
+        if (_waitingForFirstImage && !Core.Config.FollowNewestImage)
         {
             if (Core.Photos.Select(0) is { } first) _ = ViewPhotoAsync(first);
             return;
         }
 
         // scroll gallery to the newly added file if configured
-        if (Core.Config.EnableAutoOpenNewAddedImage)
+        if (Core.Config.FollowNewestImage || Core.Config.EnableAutoOpenNewAddedImage)
         {
             var lastAdded = e.FilePaths[^1];
             var newIndex = Core.Photos.IndexOf(lastAdded);

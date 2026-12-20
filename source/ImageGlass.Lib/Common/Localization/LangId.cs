@@ -730,6 +730,7 @@ public enum LangId
     // Gallery > Gallery
     Settings_ShowGalleryInFullscreen,
     Settings_ShowGalleryFileName,
+    Gallery_FollowNewestImage,
     Settings_EnableGalleryShellThumbnail,
     Settings_ThumbnailSize,
     Settings_GalleryCacheSizeInMb,

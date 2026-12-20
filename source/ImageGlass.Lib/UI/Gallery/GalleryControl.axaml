@@ -11,7 +11,16 @@
     d:DesignWidth="800"
     x:DataType="ui:GalleryControl"
     x:Name="Root">
-    <ItemsControl x:Name="PART_ItemsControl" ItemsSource="{CompiledBinding #Root.ItemsSource}">
+    <DockPanel>
+        <CheckBox
+            x:Name="PART_FollowNewest"
+            Margin="8,0"
+            VerticalAlignment="Center"
+            Focusable="False"
+            IsChecked="{CompiledBinding FollowNewestImage, Source={x:Static cm:Core.Config}, Mode=TwoWay}">
+            <ui:PhTextBlock LangKey="Gallery_FollowNewestImage" TextWrapping="Wrap" />
+        </CheckBox>
+        <ItemsControl x:Name="PART_ItemsControl" ItemsSource="{CompiledBinding #Root.ItemsSource}">
 
         <!--  GalleryControl: Control template  -->
         <ItemsControl.Template>
@@ -155,5 +164,6 @@
             </DataTemplate>
         </ItemsControl.ItemTemplate>
 
-    </ItemsControl>
+        </ItemsControl>
+    </DockPanel>
 </ui:PhControl>

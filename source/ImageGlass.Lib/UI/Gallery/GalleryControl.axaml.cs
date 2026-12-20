@@ -455,6 +455,7 @@ public partial class GalleryControl : PhControl
     /// </summary>
     private void UpdateReservedSize()
     {
+        DockPanel.SetDock(PART_FollowNewest, ViewMode == PhVirtualizingUniformPanelViewMode.FilmStrip ? Dock.Left : Dock.Top);
         PART_ItemsControl.MinWidth = MinContentSize.Width;
         PART_ItemsControl.MinHeight = MinContentSize.Height;
 

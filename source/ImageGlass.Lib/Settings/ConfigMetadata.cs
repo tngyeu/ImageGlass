@@ -36,6 +36,7 @@ public enum ConfigId
     ShowGallery,
     ShowGalleryInFullscreen,
     ShowGalleryFileName,
+    FollowNewestImage,
     ShowAppIcon,
     EnableMainWindowMaximized,
     EnableSettingsWindowMaximized,

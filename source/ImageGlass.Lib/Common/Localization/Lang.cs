@@ -1174,6 +1174,7 @@ public class Lang
         // Gallery > Gallery
         new(LangId.Settings_ShowGalleryInFullscreen, "Show gallery in Full Screen mode"),
         new(LangId.Settings_ShowGalleryFileName, "Show thumbnail filename"),
+        new(LangId.Gallery_FollowNewestImage, "Follow newest"),
         new(LangId.Settings_EnableGalleryShellThumbnail, "Use system shell for thumbnails"),
         new(LangId.Settings_ThumbnailSize, "Thumbnail size (in pixels): {0}"),
         new(LangId.Settings_GalleryCacheSizeInMb, "Maximum gallery cache size (in megabytes)"),

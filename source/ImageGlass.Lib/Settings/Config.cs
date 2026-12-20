@@ -98,6 +98,15 @@ public partial class Config : PhReactive
     }
 
     /// <summary>
+    /// Opens the latest new image detected in the watched folder.
+    /// </summary>
+    public bool FollowNewestImage
+    {
+        get => Get(ConfigId.FollowNewestImage, false);
+        set => Set(ConfigId.FollowNewestImage, value);
+    }
+
+    /// <summary>
     /// Gets, sets value of visibility of app icon
     /// </summary>
     public bool ShowAppIcon
