@@ -281,6 +281,14 @@ public partial class ColorPickerToolControl : PhControl, IToolControl
         {
             RaisePropertyChanged(HasSelectedPointProperty, default, HasSelectedPoint);
         }
+
+        if (e.Property == SelectedPointProperty || e.Property == SelectedColorProperty)
+        {
+            // BufferedImage.getRGB() returns the ARGB bits as a signed Java int.
+            PART_JavaRgb.Text = HasSelectedPoint
+                ? unchecked((int)SelectedColor.ToUInt32()).ToString(CultureInfo.InvariantCulture)
+                : null;
+        }
     }
 
 

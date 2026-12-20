@@ -113,6 +113,16 @@
             LineSpacing="6"
             Orientation="Horizontal">
 
+            <StackPanel VerticalAlignment="Center" Spacing="2">
+                <TextBlock Opacity="0.6" Text="Java getRGB()" />
+                <ui:PhTextBox
+                    x:Name="PART_JavaRgb"
+                    MinWidth="120"
+                    Padding="6,2"
+                    FontFamily="{x:Static tp:Const.FONT_CODE}"
+                    IsReadOnly="True" />
+            </StackPanel>
+
             <!--  Coordinate copy options and feedback  -->
             <StackPanel
                 MinWidth="150"
