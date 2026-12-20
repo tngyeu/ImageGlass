@@ -1,6 +1,6 @@
 /*
 ImageGlass - A Fast, Seamless Photo Viewer
-Copyright (C) 2010 - 2026 DUONG DIEU PHAP
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
 Project homepage: https://imageglass.org
 
 This program is free software: you can redistribute it and/or modify
@@ -19,6 +19,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 using ImageGlass.Common.Types;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -56,6 +57,9 @@ public sealed class SkiaCodecAdapter : PhDisposable, ICodec
 
     /// <inheritdoc/>
     public IReadOnlyList<string> DecodingExtensions => _supportedExtensions;
+
+    internal static bool SupportsExtension(string extension)
+        => _supportedExtensions.Contains(extension, StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Decode-only. Writing goes through <see cref="MagickCodecAdapter"/>, which is also what
@@ -100,8 +104,24 @@ public sealed class SkiaCodecAdapter : PhDisposable, ICodec
         // can bake the profile. But Magick decode is single-frame only, so animated images must
         // stay on Skia (which builds the animator) or they lose animation.
         if (!context.IsDestColorProfileSupported && metadata.FrameCount <= 1) return false;
-        if (context.LoadRawThumbnailOnly || context.LoadOtherThumbnailOnly) return false;
-        if (Array.IndexOf(_supportedExtensions, metadata.FileExtension) < 0) return false;
+        // no Skia equivalent of ExifProfile.CreateThumbnail(), so the non-RAW preview stays on Magick
+        if (context.LoadOtherThumbnailOnly) return false;
+
+        // Skia decodes a RAW embedded preview an order of magnitude faster than Magick
+        if (context.LoadRawThumbnailOnly)
+        {
+            try
+            {
+                return SkiaCodec.CanReadRawPreview(metadata,
+                    context.PreviewMinWidth, context.PreviewMinHeight);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        if (!SupportsExtension(metadata.FileExtension)) return false;
 
         try
         {

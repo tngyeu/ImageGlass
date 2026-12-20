@@ -1,6 +1,6 @@
 /*
 ImageGlass - A Fast, Seamless Photo Viewer
-Copyright (C) 2010 - 2026 DUONG DIEU PHAP
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
 Project homepage: https://imageglass.org
 
 This program is free software: you can redistribute it and/or modify
@@ -47,7 +47,8 @@ public sealed class ImageResizerTool : ITool
         try
         {
             // get current bitmap
-            using var srcBmp = Viewer.GetRenderedBitmap();
+            using var shownState = Viewer.CaptureImageState();
+            using var srcBmp = shownState?.CopyPixels();
             if (srcBmp.IsDisposed()) return;
 
             // show resizer window

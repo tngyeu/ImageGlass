@@ -1,6 +1,6 @@
 /*
 ImageGlass - A Fast, Seamless Photo Viewer
-Copyright (C) 2010 - 2026 DUONG DIEU PHAP
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
 Project homepage: https://imageglass.org
 
 This program is free software: you can redistribute it and/or modify
@@ -16,9 +16,11 @@ GNU General Public License for more details.
 You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Layout;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using D2Phap.FileWatcherEx;
@@ -28,8 +30,10 @@ using ImageGlass.Common.Photoing;
 using ImageGlass.Common.ServiceProviders;
 using ImageGlass.Common.ServiceProviders.FileSearchService;
 using ImageGlass.Common.Types;
+using ImageGlass.Tools;
 using ImageGlass.UI;
 using ImageGlass.UI.Viewer;
+using ImageGlass.UI.Viewer.Transitions;
 using ImageGlass.UI.Viewer.ZoomAndPan;
 using ImageGlass.ViewModels;
 using System;
@@ -53,6 +57,9 @@ public partial class MainWindowView : PhControl
 
     // land on the last photo of the list being searched (backward folder switch)
     private bool _selectLastOnSearch;
+
+    // the message's own margin, before it is inset to keep clear of the image info bar
+    private Thickness _messageMargin;
 
 
     public MainWindowViewModel VM => (MainWindowViewModel)DataContext!;
@@ -95,7 +102,15 @@ public partial class MainWindowView : PhControl
         PART_Viewer.NavButtonClicked += PART_Viewer_NavButtonClicked;
         PART_Viewer.ViewerPointerClicked += PART_Viewer_ViewerPointerClicked;
         PART_Viewer.ViewerMouseWheel += PART_Viewer_ViewerMouseWheel;
-        PART_Viewer.ContextMenu?.Opened += PART_Viewer_ContextMenu_Opened;
+
+        // motion/live photo overlay button
+        PART_ToolHost.PropertyChanged += PART_ToolHost_PropertyChanged;
+        UpdateMotionButtonState();
+
+        // the in-app message keeps clear of the image info bar
+        _messageMargin = PART_Message.Margin;
+        PART_ImageInfoOverlay.PropertyChanged += PART_ImageInfoOverlay_PropertyChanged;
+        UpdateMessageMargin();
 
         // hook viewer events for external tool broadcasting
         PART_Viewer.PhotoLoading += Core.Viewer_PhotoLoadingForPlugins;
@@ -129,7 +144,11 @@ public partial class MainWindowView : PhControl
         PART_Viewer.NavButtonClicked -= PART_Viewer_NavButtonClicked;
         PART_Viewer.ViewerPointerClicked -= PART_Viewer_ViewerPointerClicked;
         PART_Viewer.ViewerMouseWheel -= PART_Viewer_ViewerMouseWheel;
-        PART_Viewer.ContextMenu?.Opened -= PART_Viewer_ContextMenu_Opened;
+
+        // motion/live photo overlay button
+        PART_ToolHost.PropertyChanged -= PART_ToolHost_PropertyChanged;
+
+        PART_ImageInfoOverlay.PropertyChanged -= PART_ImageInfoOverlay_PropertyChanged;
 
         // unhook viewer events for external tools
         PART_Viewer.PhotoLoading -= Core.Viewer_PhotoLoadingForPlugins;
@@ -201,11 +220,8 @@ public partial class MainWindowView : PhControl
 
 
         // 3. load single file path
-        // 3.1 get foreground shell
-        if (Core.Config.EnableExplorerSortOrder)
-        {
-            Core.ShellProvider?.ForegroundShell = Core.ShellProvider?.GetForegroundWindowView();
-        }
+        // 3.1 get foreground shell; always captured, since a search window is the only source of its own result list
+        Core.ShellProvider?.ForegroundShell = Core.ShellProvider?.GetForegroundWindowView();
         Core.UpdateInitImagePath(paths[0]);
 
         // 3.2 open the path
@@ -275,19 +291,7 @@ public partial class MainWindowView : PhControl
         // if the currently viewed photo was deleted
         if (!string.IsNullOrEmpty(e.AffectedCurrentFilePath))
         {
-            // navigate to the photo at the same index (or the last valid one)
-            if (Core.Photos.Count > 0)
-            {
-                if (Core.Photos.GetByStep(0, Core.Config.EnableLoopBackNavigation, out var photo))
-                {
-                    _ = ViewPhotoAsync(photo);
-                }
-            }
-            else
-            {
-                // no photos left – clear the viewer
-                _ = ViewPhotoAsync(null);
-            }
+            AppAPIProvider.ViewPhotoAfterCurrentRemoved();
         }
         else
         {
@@ -404,6 +408,28 @@ public partial class MainWindowView : PhControl
             // clear in-app message
             _ = PART_Message.ShowAsync(null);
         }
+
+        UpdateMotionButtonState();
+    }
+
+
+    private void PART_ToolHost_PropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (e.Property == ToolHostControl.PluginContentProperty)
+        {
+            UpdateMotionButtonState();
+        }
+    }
+
+
+    private void PART_ImageInfoOverlay_PropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        // the bar's reach, or the edge it sits on
+        var isPlacementChanged = e.Property == ImageInfoOverlayControl.CoveredHeightProperty
+            || e.Property == VerticalAlignmentProperty;
+        if (!isPlacementChanged) return;
+
+        UpdateMessageMargin();
     }
 
 
@@ -448,9 +474,11 @@ public partial class MainWindowView : PhControl
     }
 
 
+    /// <summary>
+    /// Applies the configured wheel action. Browsing and preset zoom require a full wheel step.
+    /// </summary>
     private async void PART_Viewer_ViewerMouseWheel(ViewerControl sender, ViewerMouseWheelEventArgs e)
     {
-        // get mouse wheel action from user settings
         if (!Core.Config.MouseWheelActions.TryGetValue(e.WheelEvent, out var wheelAction))
         {
             // fallback to the default action
@@ -460,24 +488,34 @@ public partial class MainWindowView : PhControl
         switch (wheelAction)
         {
             case MouseWheelAction.Zoom:
-                // respect a zoom feature lock (this path skips the RunApiAsync lock gate)
-                if (!FeatureManager.IsZoomLocked())
-                    _ = PART_Viewer.ZoomByDeltaToPoint(e.Delta, e.Position);
+                if (FeatureManager.IsZoomLocked()) break;
+                sender.ZoomByWheel(e);
                 break;
 
             case MouseWheelAction.PanVertically:
                 if (!FeatureManager.IsPanLocked())
-                    PART_Viewer.PanTo(0, -e.Delta, e.Position);
+                    sender.PanTo(0, -e.Delta, e.Position);
                 break;
 
             case MouseWheelAction.PanHorizontally:
                 if (!FeatureManager.IsPanLocked())
-                    PART_Viewer.PanTo(-e.Delta, 0, e.Position);
+                    sender.PanTo(-e.Delta, 0, e.Position);
                 break;
 
             case MouseWheelAction.BrowseImages:
-                if (e.Delta > 0) _ = await Core.API.RunApiAsync(API.IG_ViewPrevious);
-                else _ = await Core.API.RunApiAsync(API.IG_ViewNext);
+                if (e.StepCount == 0) break;
+
+                var direction = e.Delta > 0 ? API.IG_ViewPrevious : API.IG_ViewNext;
+                if (e.StepCount == 1)
+                {
+                    _ = await Core.API.RunApiAsync(direction);
+                }
+                else if (!FeatureManager.IsLocked(direction))
+                {
+                    // Navigate once so sequential browsing doesn't discard intermediate steps.
+                    var offset = e.Delta > 0 ? -e.StepCount : e.StepCount;
+                    _ = await Core.API.RunApiAsync(API.IG_ViewByStep, offset.ToString());
+                }
                 break;
 
             case MouseWheelAction.DoNothing:
@@ -497,9 +535,8 @@ public partial class MainWindowView : PhControl
     }
 
 
-    private void PART_Viewer_ContextMenu_Opened(object? sender, RoutedEventArgs e)
+    private void BuildViewerContextMenu(ContextMenu mnuContext)
     {
-        if (sender is not ContextMenu mnuContext) return;
         mnuContext.Items.Clear();
 
         var hasClipboardImage = Core.ClipboardImage != null;
@@ -649,7 +686,7 @@ public partial class MainWindowView : PhControl
         #endregion // Menu group: View channels
 
 
-        #region Menu group: Edit
+        #region Menu group: Edit & Open with
         if (!imageNotFound) mnuContext.Items.Add("-");
         if (!imageNotFound || hasClipboardImage)
         {
@@ -663,7 +700,22 @@ public partial class MainWindowView : PhControl
             EditingApp.UpdateAppNameForMenuEdit(mnuEdit);
             mnuContext.Items.Add(mnuEdit);
         }
-        #endregion // Menu group: Edit
+
+        // Open with (Windows only)
+        if (BHelper.OS == OSType.Windows)
+        {
+            if (!imageNotFound || hasClipboardImage)
+            {
+                var mnuOpenWith = new PhMenuItem
+                {
+                    LangKey = LangId.Menu_MnuOpenWith,
+                    Command = Core.API.GetApiCommand(API.IG_OpenWith),
+                    HotkeyText = AppAPIProvider.GetMenuHotkeyText(LangId.Menu_MnuOpenWith),
+                };
+                mnuContext.Items.Add(mnuOpenWith);
+            }
+        }
+        #endregion // Menu group: Edit & Open with
 
 
         #region Menu group: Desktop wallpaper, lock screen
@@ -719,7 +771,8 @@ public partial class MainWindowView : PhControl
                 Command = Core.API.GetApiCommand(API.IG_CopyFiles),
                 HotkeyText = AppAPIProvider.GetMenuHotkeyText(LangId.Menu_MnuCopyFile),
             });
-            if (BHelper.OS != OSType.Mac) {
+            if (BHelper.OS != OSType.Mac)
+            {
                 mnuContext.Items.Add(new PhMenuItem
                 {
                     LangKey = LangId.Menu_MnuCutFile,
@@ -932,19 +985,23 @@ public partial class MainWindowView : PhControl
             Core.Photos.InitPhoto = Core.Photos.Select(lastIndex);
             _ = ViewPhotoAsync(Core.Photos.InitPhoto, true, false);
         }
-        // if we haven't found current index for the init photo yet
-        else if (Core.Photos.InitPhoto is not null && Core.Photos.CurrentIndex == -1)
+        // the init photo owns the selection for every batch, incl. the later sub-dir ones
+        else if (Core.Photos.InitPhoto is not null)
         {
-            // find index of the init photo and select it
-            _ = Core.Photos.Select(Core.Photos.InitPhoto.FilePath);
-
-            // save the init photo to the list
-            var initIndex = Core.Photos.CurrentIndex;
-            if (initIndex >= 0 && initIndex < Core.Photos.Items.Count)
+            // if we haven't found current index for the init photo yet
+            if (Core.Photos.CurrentIndex == -1)
             {
-                Core.Photos.Items[initIndex]?.Dispose();
-                Core.Photos.Items[initIndex] = Core.Photos.InitPhoto;
-                Core.Photos.Items[initIndex].IsCurrent = true;
+                // find index of the init photo and select it
+                _ = Core.Photos.Select(Core.Photos.InitPhoto.FilePath);
+
+                // save the init photo to the list
+                var initIndex = Core.Photos.CurrentIndex;
+                if (initIndex >= 0 && initIndex < Core.Photos.Items.Count)
+                {
+                    Core.Photos.Items[initIndex]?.Dispose();
+                    Core.Photos.Items[initIndex] = Core.Photos.InitPhoto;
+                    Core.Photos.Items[initIndex].IsCurrent = true;
+                }
             }
         }
         // display the first file in a folder
@@ -970,7 +1027,8 @@ public partial class MainWindowView : PhControl
     }
 
 
-    public async Task ViewPhotoAsync(Photo? photo, bool useCache = true, bool scrollToThumbnail = true, bool resetZoom = true)
+    public async Task ViewPhotoAsync(Photo? photo, bool useCache = true, bool scrollToThumbnail = true, bool resetZoom = true,
+        TransitionRequest? transition = null)
     {
         WatchCurrentImage(photo);
 
@@ -979,23 +1037,19 @@ public partial class MainWindowView : PhControl
         var isSequential = Core.Config.BrowsingMode == BrowsingMode.Sequential;
         if (isSequential) Interlocked.Increment(ref _sequentialLoadDepth);
 
+        // the old neighborhood's cache pass would compete with this load; a new one starts once it is shown
+        Core.Photos.CancelCaching();
+
         // clear the current in-app message
         _ = PART_Message.ClearAsync();
 
         Core.DisposeClipboardPhoto();
         Core.ImageTransform.Clear();
 
-        // set read options for photo
+        // set read options for photo; a cached photo shows without a decode, so name its opening frame here
         if (photo is not null)
         {
-            photo.ReadOptions = new()
-            {
-                FrameIndex = 0,
-                OnlyLoadRawPreview = Core.Config.EnableOnlyLoadRawPreview,
-                OnlyLoadNonRawPreview = Core.Config.EnableOnlyLoadNonRawPreview,
-                PreviewMinWidth = Core.Config.PreviewMinWidth,
-                PreviewMinHeight = Core.Config.PreviewMinHeight,
-            };
+            photo.ReadOptions = PhotoReadOptions.FromConfig(photo.GetDefaultFrameIndex());
         }
 
         Dispatcher.UIThread.Post(async () =>
@@ -1016,6 +1070,7 @@ public partial class MainWindowView : PhControl
                     UseCache = useCache,
                     ResetZoom = resetZoom,
                     Channels = Core.ColorChannels,
+                    Transition = transition,
                 });
 
                 // reopening the gate at decode time is too early: the next navigation would
@@ -1258,6 +1313,49 @@ public partial class MainWindowView : PhControl
         }
     }
 
+
+    /// <summary>
+    /// Shows the motion-video button for a live photo while the Frame nav tool is closed.
+    /// </summary>
+    private void UpdateMotionButtonState()
+    {
+        var photo = PART_Viewer.Photo;
+        var isLivePhoto = photo?.Error is null && (photo?.Metadata?.IsLivePhoto ?? false);
+        var isFrameNavOpen = PART_ToolHost.Tool?.ToolId == FrameNavToolControl.TOOL_ID;
+
+        PART_MotionOverlay.IsShown = isLivePhoto && !isFrameNavOpen;
+    }
+
+
+    /// <summary>
+    /// Insets the message from the edge the image info bar sits on by the bar's reach, so they never overlap.
+    /// </summary>
+    private void UpdateMessageMargin()
+    {
+        var inset = PART_ImageInfoOverlay.CoveredHeight;
+        var isBarAtBottom = PART_ImageInfoOverlay.VerticalAlignment == VerticalAlignment.Bottom;
+        var topInset = isBarAtBottom ? 0 : inset;
+        var bottomInset = isBarAtBottom ? inset : 0;
+
+        PART_Message.Margin = new Thickness(
+            _messageMargin.Left,
+            _messageMargin.Top + topInset,
+            _messageMargin.Right,
+            _messageMargin.Bottom + bottomInset);
+    }
+
+
+    /// <summary>
+    /// Opens the viewer context menu with freshly built items.
+    /// </summary>
+    public void OpenViewerContextMenu()
+    {
+        var mnuContext = PART_Viewer.ContextMenu;
+        if (mnuContext is null || mnuContext.IsOpen) return;
+
+        BuildViewerContextMenu(mnuContext);
+        mnuContext.Open();
+    }
 
     #endregion // Control Methods
 

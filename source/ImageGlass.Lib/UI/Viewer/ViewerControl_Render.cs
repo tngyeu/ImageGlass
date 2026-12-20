@@ -1,6 +1,6 @@
 ﻿/*
 ImageGlass - A Fast, Seamless Photo Viewer
-Copyright (C) 2010 - 2026 DUONG DIEU PHAP
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
 Project homepage: https://imageglass.org
 
 This program is free software: you can redistribute it and/or modify
@@ -17,10 +17,12 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 using Avalonia;
+using Avalonia.Controls;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Media.Immutable;
 using Avalonia.Media.TextFormatting;
+using Avalonia.Platform;
 using Avalonia.Threading;
 using ImageGlass.Common;
 using ImageGlass.Common.Extensions;
@@ -59,6 +61,11 @@ public partial class ViewerControl
 
     private RenderTargetBitmap? _bmpCheckerboard;
     private readonly CheckerboardInfo _checkerboard = new();
+
+    // the monitor the checkerboard cells were measured on
+    private Screen? _checkerboardScreen;
+    private PixelRect _checkerboardScreenBounds;
+    private double? _checkerboardScreenPhysicalDpi;
 
     internal readonly Lock _lock = new();
 
@@ -118,6 +125,19 @@ public partial class ViewerControl
 
                 return value;
             });
+
+
+    /// <summary>
+    /// Gets or sets the size of a checkerboard cell, in 1/96 inch on the physical screen.
+    /// </summary>
+    public uint CheckerboardSize
+    {
+        get => GetValue(CheckerboardSizeProperty);
+        set => SetValue(CheckerboardSizeProperty, value);
+    }
+    public static readonly StyledProperty<uint> CheckerboardSizeProperty =
+        AvaloniaProperty.Register<ViewerControl, uint>(nameof(CheckerboardSize), 10u,
+            coerce: (_, value) => Math.Clamp(value, 1u, 500u)); // the tile bitmap grows with the square of this
 
 
     /// <summary>
@@ -193,6 +213,9 @@ public partial class ViewerControl
 
     public override void Render(DrawingContext c)
     {
+        // right before drawing, so the mirror viewport matches the content it draws
+        if (MirrorSource is not null) SyncFromMirrorSource();
+
         base.Render(c);
 
         using (c.PushClip(DrawingArea))
@@ -237,7 +260,7 @@ public partial class ViewerControl
             Cached indexes = [{cacheIndexStr}]
             """;
 
-        var textLayout = new TextLayout(text, new Typeface("Consolas"), FontSize, Brushes.HotPink);
+        var textLayout = new TextLayout(text, new Typeface(Const.FONT_CODE), FontSize, Brushes.HotPink);
         var textOrigin = new Point(DrawingArea.X + 20, DrawingArea.Y + 20);
         for (int i = 0; i < textLayout.TextLines.Count; i++)
         {
@@ -283,9 +306,15 @@ public partial class ViewerControl
 
         // create empty render bitmap: [X, O]
         //                             [O, X]
-        var cellW = (int)(_checkerboard.Size.Width * Dpi);
-        var cellH = (int)(_checkerboard.Size.Height * Dpi);
+        var dpi = Dpi;
+
+        // the scale setting is a preference, not a density, so only the monitor's real size keeps cells equal on every screen
+        var pxPerUnit = GetScreenPhysicalDpi() / 96d ?? dpi;
+        var cellW = Math.Max(1, (int)Math.Round(_checkerboard.Size.Width * pxPerUnit));
+        var cellH = Math.Max(1, (int)Math.Round(_checkerboard.Size.Height * pxPerUnit));
         var pxSize = new PixelSize(cellW * 2, cellH * 2);
+
+        if (_bmpCheckerboard is not null && _bmpCheckerboard.PixelSize != pxSize) DisposeCheckerboard();
         _bmpCheckerboard ??= new RenderTargetBitmap(pxSize);
 
         // fill the bitmap with a tile
@@ -314,7 +343,7 @@ public partial class ViewerControl
             TileMode = TileMode.Tile,
             AlignmentX = AlignmentX.Left,
             AlignmentY = AlignmentY.Top,
-            DestinationRect = new(0, 0, cellW, cellH, RelativeUnit.Absolute),
+            DestinationRect = new(0, 0, pxSize.Width / dpi, pxSize.Height / dpi, RelativeUnit.Absolute),
             Opacity = 0.1,
         };
 
@@ -328,12 +357,37 @@ public partial class ViewerControl
 
 
     /// <summary>
+    /// Gets the device pixels per physical inch of the monitor showing the viewer; <c>null</c> when unknown.
+    /// </summary>
+    private double? GetScreenPhysicalDpi()
+    {
+        var topLevel = TopLevel.GetTopLevel(this);
+        var screen = topLevel?.Screens?.ScreenFromTopLevel(topLevel);
+        if (screen is null) return null;
+
+        // the OS query runs once per monitor and resolution, not per frame
+        if (!screen.Equals(_checkerboardScreen) || screen.Bounds != _checkerboardScreenBounds)
+        {
+            _checkerboardScreen = screen;
+            _checkerboardScreenBounds = screen.Bounds;
+            _checkerboardScreenPhysicalDpi = screen.GetPhysicalDpi();
+        }
+
+        return _checkerboardScreenPhysicalDpi;
+    }
+
+
+    /// <summary>
     /// Draws image.
     /// </summary>
     protected virtual void OnDrawImage(DrawingContext c)
     {
-        // draw image
-        c.Custom(new PhotoRenderer(this, OnDrawnImageFirstTime));
+        // a mirror draws the photo of its source through its own viewport
+        var renderer = MirrorSource is { } source
+            ? new PhotoRenderer(this, source, EnableMirrorSync)
+            : new PhotoRenderer(this, OnDrawnImageFirstTime);
+
+        c.Custom(renderer);
     }
 
 
@@ -342,30 +396,35 @@ public partial class ViewerControl
     /// </summary>
     protected void OnDrawnImageFirstTime(SKImage? img)
     {
+        Size? refitSize = null;
+
         lock (_lock)
         {
-            // img may be disposed after the render posted this callback; ?. only guards null
-            var imgSize = img.IsDisposed() ? "0x0" : $"{img.Width}x{img.Height}";
+            // a source swapped in since the draw (e.g. an HDR pass) may already have freed img
+            var isCurrent = img is not null && ReferenceEquals(img, _imgSource?.Image);
+            var imgSize = isCurrent && !img.IsDisposed() ? $"{img.Width}x{img.Height}" : "0x0";
             PhotoTrace.Mark("render:first-draw", Photo?.FilePath,
                 $"{imgSize}, vector={IsVectorSource()}");
 
             // the photo is now on screen; release anyone waiting on the first paint
             _firstDrawTcs?.TrySetResult();
 
-            // vector images don't need raster caching
-            if (IsVectorSource())
+            // vector images don't need raster caching; a stale img would get a second owner
+            if (IsVectorSource() || !isCurrent)
             {
                 InvalidateVisual();
+                OnRenderStateChanged();
                 return;
             }
 
-            // cache the proccessed image for next draw
-            SKImageRef.Set(ref _imgRender, img, _imgSource);
-
-            // apply color channel filter
-            if (_loadingOptions.Channels != ColorChannels.RGBA)
+            // a frame prepared with its edits keeps them; otherwise share the source and apply the edits now
+            if (_imgRender is null)
             {
-                _ = FilterColorChannels(_loadingOptions.Channels, false);
+                SKImageRef.Set(ref _imgRender, img, _imgSource);
+                if (HasImageEdits() && RebuildEditedImage())
+                {
+                    refitSize = GetShownImageSize(BitmapSize);
+                }
             }
 
             // build mipmap tile cache for non-animated photos
@@ -373,7 +432,11 @@ public partial class ViewerControl
 
             // draw again
             InvalidateVisual();
+            OnRenderStateChanged();
         }
+
+        // outside the lock, as a refit raises ZoomChanged
+        if (refitSize is { } size) RefitForFrameSize(size);
     }
 
 
@@ -468,10 +531,20 @@ public partial class ViewerControl
         if (_animator is not null) return;
 
         // use the processed (color-managed) image if available, otherwise the source
-        _mipmapCache = MipmapTileCache.Create(_imgRender ?? _imgSource, InvalidateVisual);
+        _mipmapCache = MipmapTileCache.Create(_imgRender ?? _imgSource, InvalidateTiledFrame);
 
         PhotoTrace.Mark("render:mipmap-cache", Photo?.FilePath,
             _mipmapCache is null ? "not created (image too small)" : "created");
+    }
+
+
+    /// <summary>
+    /// Redraws a tile that landed, here and in the mirrors that share the tiles.
+    /// </summary>
+    private void InvalidateTiledFrame()
+    {
+        InvalidateVisual();
+        OnRenderStateChanged();
     }
 
 

@@ -1,6 +1,6 @@
 ﻿/*
 ImageGlass - A Fast, Seamless Photo Viewer
-Copyright (C) 2010 - 2026 DUONG DIEU PHAP
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
 Project homepage: https://imageglass.org
 
 This program is free software: you can redistribute it and/or modify
@@ -16,6 +16,8 @@ GNU General Public License for more details.
 You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
+using Avalonia;
+using Avalonia.Platform;
 using ImageGlass.Common.Types;
 using System;
 using System.Threading.Tasks;
@@ -28,6 +30,19 @@ public interface IShellProvider : IDisposable
     /// Gets, sets the Shell object of foreground window.
     /// </summary>
     object? ForegroundShell { get; set; }
+
+
+    /// <summary>
+    /// Identifies touchpad wheel messages, or returns <c>null</c> when the device is unknown.
+    /// </summary>
+    bool? IsTouchpadScroll() => null;
+
+
+    /// <summary>
+    /// Supplies native touchpad pinch ratios and window-relative pixel positions
+    /// on platforms where Avalonia does not raise magnify events.
+    /// </summary>
+    IDisposable? WatchTouchpadPinch(IPlatformHandle window, Action<Point, double> onPinch) => null;
 
 
     /// <summary>
@@ -175,11 +190,9 @@ public interface IShellProvider : IDisposable
 
 
     /// <summary>
-    /// Returns <c>true</c> if the current scroll event originates from a trackpad
-    /// (precise/continuous scrolling). Must be called during a scroll event handler.
-    /// Returns <c>false</c> for mouse wheel (discrete) events.
+    /// Gets the physical size of <paramref name="screen"/> in millimetres; <c>null</c> when the monitor does not report it.
     /// </summary>
-    bool HasPreciseScrollingDeltas() => false;
+    Size? GetScreenPhysicalSize(Screen screen) => null;
 
 
     /// <summary>

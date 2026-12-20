@@ -1,6 +1,6 @@
 ﻿/*
 ImageGlass - A Fast, Seamless Photo Viewer
-Copyright (C) 2010 - 2026 DUONG DIEU PHAP
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
 Project homepage: https://imageglass.org
 
 This program is free software: you can redistribute it and/or modify
@@ -21,6 +21,7 @@ using ImageGlass.Common.Types;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -35,6 +36,12 @@ namespace ImageGlass.Common.ServiceProviders.FileSearchService;
 public partial class FileSearchProvider() : PhDisposable, IFileSearchProvider
 {
     protected CancellationTokenSource? _cancelSearching;
+
+    // Dolphin and Nautilus rank the base name above the extension; Explorer and Finder do not
+    private static readonly bool _compareExtensionLast = BHelper.OS == OSType.Linux;
+
+    // Dolphin collates by the user's locale, so "a_b" comes before "ab" and "éa" before "f"
+    private static readonly CompareInfo? _nameCollation = BHelper.OS == OSType.Linux ? GetLinuxCollation() : null;
 
 
     // Public Properties
@@ -210,14 +217,36 @@ public partial class FileSearchProvider() : PhDisposable, IFileSearchProvider
 
 
     /// <summary>
+    /// Creates a natural comparer for file names or directory paths.
+    /// </summary>
+    protected virtual IComparer<string?> CreateNameComparer(bool ascending, bool isFileName)
+    {
+        return new StringNaturalComparer(ascending, StringComparison.OrdinalIgnoreCase,
+            isFileName && _compareExtensionLast, _nameCollation);
+    }
+
+
+    /// <summary>
+    /// Gets the name comparers for the requested sort direction and folder grouping.
+    /// </summary>
+    private (IComparer<string?> FileName, IComparer<string?> Directory) GetNameComparers(FileSearchOptions options)
+    {
+        var ascending = options.OrderType == ImageOrderType.Asc;
+        var filePathComparer = CreateNameComparer(ascending, isFileName: true);
+        var dirPathComparer = options.GroupByDir
+            ? CreateNameComparer(ascending, isFileName: false)
+            : Comparer<string?>.Create((_, _) => 0);
+
+        return (filePathComparer, dirPathComparer);
+    }
+
+
+    /// <summary>
     /// Sorts a collection of filesystem entries based on provided criteria.
     /// </summary>
-    private static IOrderedEnumerable<FileSearchEntry> SortEntries(IEnumerable<FileSearchEntry> fileList, FileSearchOptions options)
+    private IOrderedEnumerable<FileSearchEntry> SortEntries(IEnumerable<FileSearchEntry> fileList, FileSearchOptions options)
     {
-        var filePathComparer = new StringNaturalComparer(options.OrderType == ImageOrderType.Asc, StringComparison.OrdinalIgnoreCase);
-        var dirPathComparer = options.GroupByDir
-            ? new StringNaturalComparer(options.OrderType == ImageOrderType.Asc, StringComparison.OrdinalIgnoreCase)
-            : (IComparer<string?>)Comparer<string>.Create((a, b) => 0);
+        var (filePathComparer, dirPathComparer) = GetNameComparers(options);
         var query = fileList.OrderBy(f => Path.GetDirectoryName(f.FilePath), dirPathComparer);
 
         if (options.OrderBy == ImageOrderBy.Random)
@@ -231,6 +260,7 @@ public partial class FileSearchProvider() : PhDisposable, IFileSearchProvider
             (ImageOrderBy.FileSize, _) => query.ThenBy(f => f.FileSizeInBytes),
             (ImageOrderBy.DateCreated, ImageOrderType.Desc) => query.ThenByDescending(f => f.FileCreationTimeUtc),
             (ImageOrderBy.DateCreated, _) => query.ThenBy(f => f.FileCreationTimeUtc),
+            (ImageOrderBy.Extension, ImageOrderType.Desc) => query.ThenByDescending(f => Path.GetExtension(f.FilePath), StringComparer.OrdinalIgnoreCase),
             (ImageOrderBy.Extension, _) => query.ThenBy(f => Path.GetExtension(f.FilePath), StringComparer.OrdinalIgnoreCase),
             (ImageOrderBy.DateAccessed, ImageOrderType.Desc) => query.ThenByDescending(f => f.FileLastAccessTimeUtc),
             (ImageOrderBy.DateAccessed, _) => query.ThenBy(f => f.FileLastAccessTimeUtc),
@@ -246,18 +276,10 @@ public partial class FileSearchProvider() : PhDisposable, IFileSearchProvider
     /// <summary>
     /// Sorts a collection of image file paths based on provided criteria.
     /// </summary>
-    public static IOrderedEnumerable<string> SortFiles(IEnumerable<string> fileList, FileSearchOptions options)
+    public IOrderedEnumerable<string> SortFiles(IEnumerable<string> fileList, FileSearchOptions options)
     {
         var query = fileList;
-
-
-        // Gets the file path comparer.
-        var filePathComparer = new StringNaturalComparer(options.OrderType == ImageOrderType.Asc, StringComparison.OrdinalIgnoreCase);
-
-        // Gets the directory path comparer.
-        var dirPathComparer = options.GroupByDir
-            ? new StringNaturalComparer(options.OrderType == ImageOrderType.Asc, StringComparison.OrdinalIgnoreCase)
-            : (IComparer<string?>)Comparer<string>.Create((a, b) => 0);
+        var (filePathComparer, dirPathComparer) = GetNameComparers(options);
 
 
         // sort by FileSize
@@ -305,14 +327,14 @@ public partial class FileSearchProvider() : PhDisposable, IFileSearchProvider
             {
                 return query
                     .OrderBy(f => Path.GetDirectoryName(f), dirPathComparer)
-                    .ThenBy(f => new FileInfo(f).Extension, StringComparer.OrdinalIgnoreCase)
+                    .ThenByDescending(f => Path.GetExtension(f), StringComparer.OrdinalIgnoreCase)
                     .ThenBy(f => Path.GetFileName(f), filePathComparer);
             }
             else
             {
                 return query
                     .OrderBy(f => Path.GetDirectoryName(f), dirPathComparer)
-                    .ThenBy(f => new FileInfo(f).Extension, StringComparer.OrdinalIgnoreCase)
+                    .ThenBy(f => Path.GetExtension(f), StringComparer.OrdinalIgnoreCase)
                     .ThenBy(f => Path.GetFileName(f), filePathComparer);
             }
         }
@@ -369,6 +391,30 @@ public partial class FileSearchProvider() : PhDisposable, IFileSearchProvider
         return query
             .OrderBy(f => Path.GetDirectoryName(f), dirPathComparer)
             .ThenBy(f => Path.GetFileName(f), filePathComparer);
+    }
+
+
+    /// <summary>
+    /// Gets the collation of the user's locale, read from the environment as the app pins its culture to invariant.
+    /// </summary>
+    private static CompareInfo GetLinuxCollation()
+    {
+        try
+        {
+            var locale = Environment.GetEnvironmentVariable("LC_ALL") is { Length: > 0 } all ? all
+                : Environment.GetEnvironmentVariable("LC_COLLATE") is { Length: > 0 } collate ? collate
+                : Environment.GetEnvironmentVariable("LANG");
+
+            // "en_US.UTF-8" is the culture "en-US"; the C locale has no tailoring
+            var name = locale?.Split('.', '@')[0].Replace('_', '-');
+            if (!string.IsNullOrEmpty(name) && name is not ("C" or "POSIX"))
+            {
+                return CultureInfo.GetCultureInfo(name).CompareInfo;
+            }
+        }
+        catch (CultureNotFoundException) { }
+
+        return CultureInfo.InvariantCulture.CompareInfo;
     }
 
 

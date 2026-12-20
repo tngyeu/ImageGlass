@@ -1,6 +1,6 @@
 ﻿/*
 ImageGlass - A Fast, Seamless Photo Viewer
-Copyright (C) 2010 - 2026 DUONG DIEU PHAP
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
 Project homepage: https://imageglass.org
 
 This program is free software: you can redistribute it and/or modify
@@ -16,6 +16,8 @@ GNU General Public License for more details.
 You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
+using Avalonia;
+using Avalonia.Platform;
 using ImageGlass.Common;
 using ImageGlass.Common.ServiceProviders;
 using ImageGlass.Common.Types;
@@ -251,12 +253,6 @@ internal class MacShellProvider : PhDisposable, IShellProvider
     /// <summary>
     /// <inheritdoc/>
     /// </summary>
-    public bool HasPreciseScrollingDeltas() => MacEventApi.HasPreciseScrollingDeltas();
-
-
-    /// <summary>
-    /// <inheritdoc/>
-    /// </summary>
     public void PreventSleep(string reason) => MacPowerApi.PreventSleep(reason);
 
 
@@ -264,6 +260,12 @@ internal class MacShellProvider : PhDisposable, IShellProvider
     /// <inheritdoc/>
     /// </summary>
     public void AllowSleep() => MacPowerApi.AllowSleep();
+
+
+    /// <summary>
+    /// <inheritdoc/>
+    /// </summary>
+    public Size? GetScreenPhysicalSize(Screen screen) => MacScreenApi.GetPhysicalSize(screen);
 
 
     #region Private helpers

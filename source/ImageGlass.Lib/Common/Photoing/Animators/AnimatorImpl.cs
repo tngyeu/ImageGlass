@@ -1,6 +1,6 @@
 ﻿/*
 ImageGlass - A Fast, Seamless Photo Viewer
-Copyright (C) 2010 - 2026 DUONG DIEU PHAP
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
 Project homepage: https://imageglass.org
 
 This program is free software: you can redistribute it and/or modify
@@ -40,6 +40,29 @@ public abstract class AnimatorImpl : PhDisposable
     protected Stopwatch _stopwatch = new();
     protected TimeSpan _lastFrameTime = TimeSpan.Zero;
     protected TimeSpan _pauseStartTime = TimeSpan.Zero;
+    private bool _needsInitialFrame = true;
+
+
+    /// <summary>
+    /// How far playback may fall behind before the clock resyncs instead of catching up.
+    /// </summary>
+    private static readonly TimeSpan MAX_CATCH_UP = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// Hard ceiling on the frames a single tick may advance through.
+    /// </summary>
+    protected const int MAX_FRAMES_PER_TICK = 4;
+
+    /// <summary>
+    /// Backlog a tick absorbs before it starts skipping frames instead of just running late.
+    /// </summary>
+    private static readonly TimeSpan MAX_BACKLOG = TimeSpan.FromMilliseconds(100);
+
+
+    /// <summary>
+    /// How many frames one tick may advance through; a slow renderer narrows it.
+    /// </summary>
+    protected virtual int MaxFramesPerTick => MAX_FRAMES_PER_TICK;
 
 
     /// <summary>
@@ -152,6 +175,14 @@ public abstract class AnimatorImpl : PhDisposable
             _lastFrameTime = TimeSpan.Zero;
         }
 
+        // a finished playback holds its last frame, so playing again replays from the first one
+        if (_loopCount > 0 && _currentLoop >= _loopCount)
+        {
+            _currentFrame = 0;
+            _currentLoop = 0;
+            _needsInitialFrame = true;
+        }
+
         if (_isPaused)
         {
             // shift lastFrameTime forward by pause duration to preserve correct timing
@@ -161,6 +192,15 @@ public abstract class AnimatorImpl : PhDisposable
 
         _isPaused = false;
         StartTimer();
+
+        // frame N owns delay[N], so the first frame is shown now and held for its own delay
+        if (_needsInitialFrame)
+        {
+            _needsInitialFrame = false;
+            _lastFrameTime = _stopwatch.Elapsed;
+
+            RaiseFrameChanged();
+        }
     }
 
 
@@ -185,19 +225,19 @@ public abstract class AnimatorImpl : PhDisposable
         if (frameIndex < 0 || frameIndex >= _frameCount) return;
 
         _currentFrame = frameIndex;
+        _needsInitialFrame = false;
 
-        // Reset timing for accurate delay tracking
+        // the seeked frame is on screen now, so it gets its full delay from here
         _lastFrameTime = _stopwatch.Elapsed;
 
-        // frame changed
-        OnFrameChanged(new AnimatorFrameChangedEventArgs()
-        {
-            CurrentFrame = (uint)_currentFrame,
-            CurrentLoop = (uint)_currentLoop,
-            FrameCount = (uint)_frameCount,
-            LoopCount = (uint)_loopCount,
-        });
+        RaiseFrameChanged();
     }
+
+
+    /// <summary>
+    /// Points the animator at the file's new path after a rename or move.
+    /// </summary>
+    public virtual void UpdateFilePath(string filePath) { }
 
     #endregion // Public methods
 
@@ -242,10 +282,10 @@ public abstract class AnimatorImpl : PhDisposable
 
         _lastFrameTime = TimeSpan.Zero;
         _pauseStartTime = TimeSpan.Zero;
-        _lastFrameTime = TimeSpan.Zero;
 
         _currentFrame = 0;
         _currentLoop = 0;
+        _needsInitialFrame = true;
     }
 
 
@@ -258,27 +298,28 @@ public abstract class AnimatorImpl : PhDisposable
     /// </remarks>
     protected virtual void OnTimerTicked()
     {
-        if (_isPaused) return;
+        if (_isPaused || _frameCount == 0) return;
 
-        var frameIndex = _currentFrame;
-        var frameDelay = GetFrameDelay(frameIndex);
         var now = _stopwatch.Elapsed;
+        var maxFrames = Math.Max(1, MaxFramesPerTick);
+        var advanced = 0;
+        var hasFinishedLastLoop = false;
 
-        // check if it's time to update frame
-        if ((now - _lastFrameTime) >= frameDelay)
+        // a coarse tick can own several deadlines; only the frame landed on is drawn
+        while (advanced < maxFrames)
         {
-            _lastFrameTime = now;
+            var frameDelay = GetFrameDelay(_currentFrame);
 
-            // frame changed
-            OnFrameChanged(new AnimatorFrameChangedEventArgs()
-            {
-                CurrentFrame = (uint)frameIndex,
-                CurrentLoop = (uint)_currentLoop,
-                FrameCount = (uint)_frameCount,
-                LoopCount = (uint)_loopCount,
-            });
+            // the frame on screen has not reached its delay yet
+            if (now - _lastFrameTime < frameDelay) break;
 
-            _currentFrame = frameIndex + 1;
+            // running one frame behind is repaid on the next tick, so only skip past a real backlog
+            if (advanced > 0 && now - _lastFrameTime < MAX_BACKLOG) break;
+
+            // never snap to the tick time: that discards the sub-tick remainder
+            _lastFrameTime += frameDelay;
+            _currentFrame++;
+            advanced++;
 
             // check for loop
             if (_currentFrame >= _frameCount)
@@ -288,12 +329,30 @@ public abstract class AnimatorImpl : PhDisposable
 
                 if (_loopCount > 0 && _currentLoop >= _loopCount)
                 {
-                    Pause();
-
-                    // loop ended
-                    OnStopped(EventArgs.Empty);
+                    // hold the last frame rather than snapping back to the first one
+                    _currentFrame = _frameCount - 1;
+                    hasFinishedLastLoop = true;
+                    break;
                 }
             }
+        }
+
+        if (advanced == 0) return;
+
+        // still behind after the whole per-tick allowance, so write the backlog off
+        if (now - _lastFrameTime > MAX_CATCH_UP)
+        {
+            _lastFrameTime = now;
+        }
+
+        RaiseFrameChanged();
+
+        if (hasFinishedLastLoop)
+        {
+            Pause();
+
+            // loop ended
+            OnStopped(EventArgs.Empty);
         }
     }
 
@@ -316,6 +375,21 @@ public abstract class AnimatorImpl : PhDisposable
         }
 
         return TimeSpan.FromMilliseconds(delayMs);
+    }
+
+
+    /// <summary>
+    /// Raises <see cref="FrameChanged"/> for the frame that is now on screen.
+    /// </summary>
+    private void RaiseFrameChanged()
+    {
+        OnFrameChanged(new AnimatorFrameChangedEventArgs()
+        {
+            CurrentFrame = (uint)_currentFrame,
+            CurrentLoop = (uint)_currentLoop,
+            FrameCount = (uint)_frameCount,
+            LoopCount = (uint)_loopCount,
+        });
     }
 
 

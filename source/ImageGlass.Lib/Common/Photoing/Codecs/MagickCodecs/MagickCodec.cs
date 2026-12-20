@@ -1,6 +1,6 @@
 ﻿/*
 ImageGlass - A Fast, Seamless Photo Viewer
-Copyright (C) 2010 - 2026 DUONG DIEU PHAP
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
 Project homepage: https://imageglass.org
 
 This program is free software: you can redistribute it and/or modify
@@ -17,6 +17,8 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 using Cysharp.Collections;
+using ImageGlass.Common.Loggers;
+using ImageGlass.Common.Types;
 using ImageMagick;
 using ImageMagick.Formats;
 using SkiaSharp;
@@ -27,6 +29,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -39,6 +42,18 @@ public static partial class MagickCodec
     /// Indicates whether <see cref="MagickCodec"/> is initialized or not.
     /// </summary>
     public static bool IsInitialized { get; private set; } = false;
+
+
+    static MagickCodec()
+    {
+        try
+        {
+            // set cache folder for ImageMagick
+            var cacheDir = BHelper.ConfigDir(Dir.Cache);
+            ImageMagick.OpenCL.SetCacheDirectory(cacheDir);
+        }
+        catch { }
+    }
 
 
     /// <summary>
@@ -303,8 +318,12 @@ public static partial class MagickCodec
         if (imgC.Count == 0) return meta;
 
 
-        // 1. calculate the specific frame index
-        var frameIndex = options?.FrameIndex ?? 0;
+        // 1. calculate the specific frame index; a multi-size icon opens on its largest image, so describe that one
+        var isIcon = meta.FileExtension is ".ico" or ".cur";
+        meta.DefaultFrameIndex = isIcon ? GetDefaultIconFrameIndex__(imgC) : 0;
+
+        var requestedFrameIndex = options?.FrameIndex ?? 0;
+        var frameIndex = meta.DefaultFrameIndex > 0 ? meta.DefaultFrameIndex : requestedFrameIndex;
 
         // make sure frame index is within range
         if (frameIndex >= imgC.Count) frameIndex = 0;
@@ -358,10 +377,10 @@ public static partial class MagickCodec
                     meta.Height = meta.OriginalWidth;
                 }
 
-                // DPI: Convert units to inch
-                var density = imgC[frameIndex].Density;
-                meta.DpiX = density.X * 2.54d;
-                meta.DpiY = density.Y * 2.54d;
+                // DPI: only a density per centimeter converts; one per inch or of no unit is already right
+                var density = imgC[frameIndex].Density.ChangeUnits(DensityUnit.PixelsPerInch);
+                meta.DpiX = density.X;
+                meta.DpiY = density.Y;
 
                 // image color
                 meta.HasAlpha = imgC.Any(i => i.HasAlpha);
@@ -369,6 +388,7 @@ public static partial class MagickCodec
 
                 // get RAW thumbnail
                 meta.RawThumbnail = imgC[frameIndex].GetProfile("dng:thumbnail");
+                ReadRawThumbnailSize__(meta);
             }
             catch { }
 
@@ -432,14 +452,16 @@ public static partial class MagickCodec
                 if (imgC[frameIndex].GetColorProfile() is IColorProfile colorProfile)
                 {
                     meta.ColorSpace = colorProfile.ColorSpace;
-                    if (string.IsNullOrEmpty(colorProfile.Description))
+
+                    // Magick.NET skips an ICC v4 "mluc" description, such as Apple's Display P3 (#2050)
+                    var description = colorProfile.Description;
+                    if (string.IsNullOrEmpty(description))
                     {
-                        meta.ColorProfileName = colorProfile.ColorSpace.ToString();
+                        var iccProfile = new PhotoColorProfile(colorProfile.ToByteArray());
+                        description = iccProfile.GetIccDescription();
                     }
-                    else
-                    {
-                        meta.ColorProfileName = $"{colorProfile.Description} ({colorProfile.ColorSpace})";
-                    }
+
+                    meta.ColorProfileName = PhotoMetadata.FormatColorProfileName(description, colorProfile.ColorSpace);
 
                     meta.MagickColorProfile = colorProfile;
                     meta.SkiaColorSpace = SkiaCodec.CreateIccColorSpace(colorProfile.ToReadOnlySpan());
@@ -494,12 +516,38 @@ public static partial class MagickCodec
         if (options.FrameIndex < 0)
         {
             var imgColl = new MagickImageCollection();
-            await imgColl.ReadAsync(meta.FilePath, settings, cancelToken);
+            try
+            {
+                cancelToken.ThrowIfCancellationRequested();
+                await imgColl.ReadAsync(meta.FilePath, settings, cancelToken).ConfigureAwait(false);
+                cancelToken.ThrowIfCancellationRequested();
+            }
+            catch (Exception ex)
+            {
+                imgColl.Dispose();
+                cancelToken.ThrowIfCancellationRequested();
+                if (!CanRetryContentRead__(ex, settings, meta.FilePath)) throw;
+
+                try
+                {
+                    imgColl = new MagickImageCollection();
+                    using var stream = File.OpenRead(meta.FilePath);
+                    await imgColl.ReadAsync(stream, settings, cancelToken).ConfigureAwait(false);
+                    cancelToken.ThrowIfCancellationRequested();
+                }
+                catch (Exception)
+                {
+                    imgColl.Dispose();
+                    cancelToken.ThrowIfCancellationRequested();
+                    ExceptionDispatchInfo.Capture(ex).Throw();
+                }
+            }
 
             var i = 0;
             foreach (var imgFrameM in imgColl)
             {
-                ProcessMagickImage__((MagickImage)imgFrameM, options, meta, false);
+                ProcessMagickImage__((MagickImage)imgFrameM, options, meta, false, out var frameConversion);
+                if (i == 0) result.ColorConversion = frameConversion;
 
                 // apply transformation
                 if (i == transform?.FrameIndex || transform?.FrameIndex == -1)
@@ -525,24 +573,25 @@ public static partial class MagickCodec
         {
             try
             {
-                // try to get thumbnail
-                if (meta.RawThumbnail != null)
+                // the size came from the metadata ping, so no Ping-then-Read on this instance
+                if (meta.RawThumbnail != null
+                    && meta.IsEmbeddedPreviewLargeEnough(options.PreviewMinWidth, options.PreviewMinHeight))
                 {
-                    var thumbSpan = meta.RawThumbnail.ToReadOnlySpan();
-
-                    imgM.Dispose();
-                    imgM.Ping(thumbSpan);
-
-                    // check min size
-                    if (imgM.Width > options.PreviewMinWidth
-                        && imgM.Height > options.PreviewMinHeight)
-                    {
-                        imgM.Read(thumbSpan, settings);
-                        hasRequestedThumbnail = true;
-                    }
+                    imgM.Read(meta.RawThumbnail.ToReadOnlySpan(), GetPreviewReadSettings__(options, settings));
+                    hasRequestedThumbnail = true;
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                PhotoTrace.Mark("decode:raw-preview-failed", meta.FilePath, ex.Message);
+            }
+
+            if (!hasRequestedThumbnail)
+            {
+                PhotoTrace.Mark("decode:raw-preview-rejected", meta.FilePath,
+                    $"preview={meta.PreviewWidth}x{meta.PreviewHeight}, "
+                    + $"min={options.PreviewMinWidth}x{options.PreviewMinHeight} -> full decode");
+            }
         }
 
 
@@ -550,13 +599,43 @@ public static partial class MagickCodec
         if (!hasRequestedThumbnail)
         {
             imgM.Dispose();
-            await imgM.ReadAsync(meta.FilePath, settings, cancelToken);
+            try
+            {
+                cancelToken.ThrowIfCancellationRequested();
+                await imgM.ReadAsync(meta.FilePath, settings, cancelToken).ConfigureAwait(false);
+                cancelToken.ThrowIfCancellationRequested();
+            }
+            catch (Exception ex)
+            {
+                imgM.Dispose();
+                cancelToken.ThrowIfCancellationRequested();
+                if (!CanRetryContentRead__(ex, settings, meta.FilePath)) throw;
+
+                try
+                {
+                    imgM = new MagickImage();
+                    using var stream = File.OpenRead(meta.FilePath);
+                    await imgM.ReadAsync(stream, settings, cancelToken).ConfigureAwait(false);
+                    cancelToken.ThrowIfCancellationRequested();
+                }
+                catch (Exception)
+                {
+                    imgM.Dispose();
+                    cancelToken.ThrowIfCancellationRequested();
+                    ExceptionDispatchInfo.Capture(ex).Throw();
+                }
+            }
         }
 
 
-        // 2.3 process image
-        var thumbM = ProcessMagickImage__(imgM, options, meta, true);
-        if (thumbM != null) imgM = thumbM;
+        // 2.3 process image; an embedded thumbnail replaces the full image, which is freed now
+        var thumbM = ProcessMagickImage__(imgM, options, meta, true, out var conversion);
+        if (thumbM != null)
+        {
+            imgM.Dispose();
+            imgM = thumbM;
+        }
+        result.ColorConversion = conversion;
 
 
         // 2.4 apply final changes
@@ -617,7 +696,21 @@ public static partial class MagickCodec
         var imgM = new MagickImage();
         try
         {
-            await imgM.ReadAsync(filePath, settings, token);
+            try
+            {
+                token.ThrowIfCancellationRequested();
+                await imgM.ReadAsync(filePath, settings, token).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                imgM.Dispose();
+                token.ThrowIfCancellationRequested();
+                if (!CanRetryContentRead__(ex, settings, filePath)) throw;
+
+                imgM = new MagickImage();
+                using var stream = File.OpenRead(filePath);
+                await imgM.ReadAsync(stream, settings, token).ConfigureAwait(false);
+            }
             token.ThrowIfCancellationRequested();
 
             return imgM;
@@ -627,6 +720,44 @@ public static partial class MagickCodec
             imgM.Dispose();
             return null;
         }
+    }
+
+
+    /// <summary>
+    /// Allows a content-based retry for decoder errors when the filename supplied a format hint.
+    /// </summary>
+    private static bool CanRetryContentRead__(Exception error, MagickReadSettings settings, string filePath)
+    {
+        // ImageError: the HEIC decoder rejects a .heic file holding another format (e.g. JPEG)
+        if (settings.Format != MagickFormat.Unknown
+            || error is not (MagickCorruptImageErrorException
+                or MagickCoderErrorException or MagickImageErrorException)) return false;
+
+        // Keep rejected RAW containers on their original decoder instead of falling back to TIFF.
+        var extFormatInfo = MagickFormatInfo.Create(filePath);
+        if (extFormatInfo is null || extFormatInfo.ModuleFormat == MagickFormat.Dng)
+        {
+            return false;
+        }
+
+        var pending = new Stack<Exception>();
+        var visited = new HashSet<Exception>(ReferenceEqualityComparer.Instance);
+        pending.Push(error);
+        while (pending.Count > 0)
+        {
+            var current = pending.Pop();
+            if (!visited.Add(current)) continue;
+            if (current is not (MagickCorruptImageErrorException or MagickCoderErrorException
+                or MagickImageErrorException or MagickWarningException)) return false;
+
+            if (current is MagickException magickError)
+            {
+                foreach (var related in magickError.RelatedExceptions) pending.Push(related);
+            }
+            if (current.InnerException is { } inner) pending.Push(inner);
+        }
+
+        return true;
     }
 
 
@@ -785,10 +916,21 @@ public static partial class MagickCodec
             if (result.MultiFrames is not null)
             {
                 // convert GIF to non-GIF formats, we need to coalesce all frames
-                if (meta.FileExtension.Equals(".gif", StringComparison.OrdinalIgnoreCase)
+                if (result.MultiFrames.Count > 0
+                    && result.MultiFrames[0].Format == MagickFormat.Gif
                     && !destExt.Equals(".gif", StringComparison.OrdinalIgnoreCase))
                 {
                     result.MultiFrames.Coalesce();
+                }
+
+                // ParseSettings can inherit TIFF layer output from an incorrect source extension.
+                if (result.MultiFrames.Count > 0
+                    && MagickFormatInfo.Create(result.MultiFrames[0].Format)?.ModuleFormat != MagickFormat.Tiff)
+                {
+                    foreach (var imgM in result.MultiFrames)
+                    {
+                        imgM.Settings.RemoveDefine(MagickFormat.Tiff, "write-layers");
+                    }
                 }
 
                 await result.MultiFrames.WriteAsync(destFilePath, token);
@@ -796,6 +938,7 @@ public static partial class MagickCodec
             else if (result.SingleFrame is not null)
             {
                 result.SingleFrame.Quality = ResolveHdrSafeQuality__(meta, destExt, quality);
+                SetPngCompressionLevel(result.SingleFrame, destFilePath, quality);
 
                 // resize ICO file if it's larger than 256
                 if (destExt.Equals(".ICO", StringComparison.OrdinalIgnoreCase))
@@ -832,6 +975,21 @@ public static partial class MagickCodec
 
 
     /// <summary>
+    /// Derives the zlib level of a PNG write from <paramref name="quality"/>, never above the default 6.
+    /// </summary>
+    public static void SetPngCompressionLevel(MagickImage imgM, string destFilePath, uint quality)
+    {
+        if (MagickFormatInfo.Create(destFilePath)?.ModuleFormat != MagickFormat.Png) return;
+
+        // the PNG writer reads quality as zlib level * 10, and 7-9 cost up to 7x the time of 6 for a few percent
+        const uint MAX_LEVEL = 6;
+        var level = Math.Clamp(quality / 10, 1, MAX_LEVEL);
+
+        imgM.Settings.SetDefines(new PngWriteDefines { CompressionLevel = level });
+    }
+
+
+    /// <summary>
     /// Exports image frames to files, using Magick.NET
     /// </summary>
     /// <param name="srcFilePath">The full path of source file</param>
@@ -864,6 +1022,7 @@ public static partial class MagickCodec
                     + ".png";
                 var destFilePath = Path.Combine(destFolder, newFilename);
 
+                SetPngCompressionLevel((MagickImage)imgM, destFilePath, imgM.Quality);
                 await imgM.WriteAsync(destFilePath, MagickFormat.Png, token);
             }
             catch (OperationCanceledException) { break; }
@@ -896,6 +1055,7 @@ public static partial class MagickCodec
         //    false PQ classification and the SDR base layer gets over-exposed.
         {
             var hasGainMap = false;
+            var isBaseHdr = false;
 
             if (img is not null)
             {
@@ -913,6 +1073,7 @@ public static partial class MagickCodec
                         || xmp.IndexOf("GContainer:"u8) >= 0)
                     {
                         hasGainMap = true;
+                        isBaseHdr = IsGainMapBaseHdr(xmp);
                     }
                 }
             }
@@ -920,10 +1081,11 @@ public static partial class MagickCodec
             // Fallback: scan raw file bytes when Magick image is not available
             if (!hasGainMap && !string.IsNullOrEmpty(meta.FilePath))
             {
-                hasGainMap = DetectGainMap(meta.FilePath);
+                (hasGainMap, isBaseHdr) = DetectGainMap(meta.FilePath);
             }
 
-            if (hasGainMap)
+            // an HDR base is classified by its own transfer function below; its gain map derives the SDR rendition
+            if (hasGainMap && !isBaseHdr)
             {
                 meta.HdrTransferFn = HdrTransferFunction.GainMap;
                 return; // base layer is SDR — no further HDR classification needed
@@ -1150,20 +1312,20 @@ public static partial class MagickCodec
 
 
     /// <summary>
-    /// Converts the Magick's <see cref="OrientationType"/> value to Skia's <see cref="SKEncodedOrigin"/> value.
+    /// Converts the Magick's <see cref="Orientation"/> value to Skia's <see cref="SKEncodedOrigin"/> value.
     /// </summary>
-    public static SKEncodedOrigin ToSkiaOrientation(OrientationType orientation)
+    public static SKEncodedOrigin ToSkiaOrientation(Orientation orientation)
     {
         return orientation switch
         {
-            OrientationType.TopLeft => SKEncodedOrigin.TopLeft,
-            OrientationType.TopRight => SKEncodedOrigin.TopRight,
-            OrientationType.BottomRight => SKEncodedOrigin.BottomRight,
-            OrientationType.BottomLeft => SKEncodedOrigin.BottomLeft,
-            OrientationType.LeftTop => SKEncodedOrigin.LeftTop,
-            OrientationType.RightTop => SKEncodedOrigin.RightTop,
-            OrientationType.RightBottom => SKEncodedOrigin.RightBottom,
-            OrientationType.LeftBottom => SKEncodedOrigin.LeftBottom,
+            Orientation.TopLeft => SKEncodedOrigin.TopLeft,
+            Orientation.TopRight => SKEncodedOrigin.TopRight,
+            Orientation.BottomRight => SKEncodedOrigin.BottomRight,
+            Orientation.BottomLeft => SKEncodedOrigin.BottomLeft,
+            Orientation.LeftTop => SKEncodedOrigin.LeftTop,
+            Orientation.RightTop => SKEncodedOrigin.RightTop,
+            Orientation.RightBottom => SKEncodedOrigin.RightBottom,
+            Orientation.LeftBottom => SKEncodedOrigin.LeftBottom,
             _ => SKEncodedOrigin.Default,
         };
     }
@@ -1246,9 +1408,32 @@ public static partial class MagickCodec
 
 
     /// <summary>
-    /// Get Magick color profile.
+    /// Gets the color space the decoded pixels are in, so their tag describes the conversion the decode applied.
     /// </summary>
-    /// <param name="name">Name or Full path of color profile</param>
+    public static SKColorSpace? GetDecodedColorSpace(MagickDecoderOutput output, PhotoMetadata meta)
+    {
+        return output.ColorConversion switch
+        {
+            MagickColorConversion.ToDisplayProfile => Core.IsDestColorProfileSupported ? Core.DestColorProfile : null,
+            MagickColorConversion.ToSrgb => null,
+            _ => meta.SkiaColorSpace,
+        };
+    }
+
+
+    /// <summary>
+    /// Checks whether the decoded pixels carry a display profile their tag cannot describe, such as a CMYK soft-proof.
+    /// </summary>
+    public static bool HasBakedDisplayProfile(MagickDecoderOutput output, PhotoMetadata meta)
+    {
+        return output.ColorConversion == MagickColorConversion.ToDisplayProfile
+            && GetDecodedColorSpace(output, meta) is null;
+    }
+
+
+    /// <summary>
+    /// Gets the Magick color profile from its name or the full path of its file.
+    /// </summary>
     public static ColorProfile? GetColorProfileByName(string name)
     {
         // 1. don't use color profile
@@ -1263,19 +1448,19 @@ public static partial class MagickCodec
         }
 
 
-        var profilePath = name;
-
         // 3. use current monitor profile
         if (name.Equals(nameof(ColorProfileOption.CurrentMonitorProfile)))
         {
-            profilePath = Core.ColorProfileProvider?.ProfilePath;
+            return Core.ColorProfileProvider?.ProfileData is { } data
+                ? new ColorProfile(data)
+                : null;
         }
 
 
         // 4. use custom color profile
-        if (Path.Exists(profilePath))
+        if (Path.Exists(name))
         {
-            return new ColorProfile(profilePath);
+            return new ColorProfile(name);
         }
 
         return null;
@@ -1295,7 +1480,8 @@ public static partial class MagickCodec
             nameof(ColorProfiles.AppleRGB) => ColorProfiles.AppleRGB,
             nameof(ColorProfiles.CoatedFOGRA39) => ColorProfiles.CoatedFOGRA39,
             nameof(ColorProfiles.ColorMatchRGB) => ColorProfiles.ColorMatchRGB,
-            nameof(ColorProfiles.SRGB) => ColorProfiles.SRGB,
+            // the settings store ColorProfileOption.sRGB, spelled differently from Magick's
+            nameof(ColorProfiles.SRGB) or nameof(ColorProfileOption.sRGB) => ColorProfiles.SRGB,
             nameof(ColorProfiles.USWebCoatedSWOP) => ColorProfiles.USWebCoatedSWOP,
             _ => null,
         };

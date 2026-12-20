@@ -1,6 +1,6 @@
 ﻿/*
 ImageGlass - A Fast, Seamless Photo Viewer
-Copyright (C) 2010 - 2026 DUONG DIEU PHAP
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
 Project homepage: https://imageglass.org
 
 This program is free software: you can redistribute it and/or modify
@@ -331,6 +331,10 @@ public partial class PhotoManager
     /// </summary>
     private void ProcessPendingAdds()
     {
+        // A debounced callback can outlive the search provider during shutdown.
+        var searchProvider = Core.FileSearchProvider;
+        if (searchProvider is null || IsDisposed) return;
+
         // drain queue into a HashSet for O(1) dedup
         var newFilesSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         while (_pendingAdds.TryDequeue(out var path))
@@ -381,20 +385,19 @@ public partial class PhotoManager
         combinedList.AddRange(currentPaths);
         combinedList.AddRange(newFiles);
 
-        var sortedList = FileSearchProvider.SortFiles(combinedList, options).ToList();
+        var sortedList = searchProvider.SortFiles(combinedList, options).ToList();
 
-        // insert each new file at its sorted position
-        foreach (var filePath in newFiles)
+        // Each final index assumes that earlier files in the batch are already in place.
+        for (var i = 0; i < sortedList.Count; i++)
         {
-            var insertIndex = sortedList.IndexOf(filePath);
+            var filePath = sortedList[i];
+            if (!newFilesSet.Contains(filePath)) continue;
 
             // clamp to valid range (list may have shifted from prior inserts)
+            int insertIndex;
             lock (_lock)
             {
-                if (insertIndex < 0 || insertIndex > (int)Count)
-                {
-                    insertIndex = (int)Count;
-                }
+                insertIndex = Math.Min(i, (int)Count);
             }
 
             Add(filePath, insertIndex);
@@ -490,19 +493,54 @@ public partial class PhotoManager
 
 
             string currentFilePath;
+            int currentIndex;
             lock (_lock)
             {
+                currentIndex = CurrentIndex;
                 currentFilePath = CurrentFilePath;
             }
 
             // check if the currently viewed photo was deleted
-            var currentWasDeleted = deletedList.Contains(currentFilePath, StringComparer.OrdinalIgnoreCase);
+            var currentWasDeleted = deletedSet.Contains(currentFilePath);
             var affectedCurrentFilePath = currentWasDeleted ? currentFilePath : null;
 
+            // deletions ahead of the current photo shift the slot its successor lands in
+            var deletedBeforeCurrent = 0;
+            if (currentWasDeleted)
+            {
+                foreach (var filePath in deletedList)
+                {
+                    var index = IndexOf(filePath);
+                    if (index >= 0 && index < currentIndex) deletedBeforeCurrent++;
+                }
+            }
+
             // remove from list
+            var removedAny = false;
             foreach (var filePath in deletedList)
             {
+                if (IndexOf(filePath) < 0) continue;
+
                 Remove(filePath);
+                removedAny = true;
+            }
+
+            if (removedAny)
+            {
+                // Remove() never touches the selection, so re-anchor it: the surviving current photo's
+                // new index, else the slot its successor shifted into (Count when it had none)
+                lock (_lock)
+                {
+                    _currentIndex = currentWasDeleted
+                        ? Math.Min(currentIndex - deletedBeforeCurrent, (int)Count)
+                        : IndexOf(currentFilePath);
+                }
+
+                // removals shifted indexes, so cache index tracking no longer maps to the right photos
+                lock (_cacheLock)
+                {
+                    _cachedIndexes.Clear();
+                }
             }
 
             FileWatcherChanged?.Invoke(this, new FileWatcherChangedEventArgs(

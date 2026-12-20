@@ -1,6 +1,6 @@
 ﻿/*
 ImageGlass - A Fast, Seamless Photo Viewer
-Copyright (C) 2010 - 2026 DUONG DIEU PHAP
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
 Project homepage: https://imageglass.org
 
 This program is free software: you can redistribute it and/or modify
@@ -262,6 +262,8 @@ public partial class ViewerControl
             SrcRect = new();
             DestRect = new();
             _logicalSrcPoint = new();
+            UpdateScrollbars();
+            OnRenderStateChanged();
             return;
         }
 
@@ -640,6 +642,12 @@ public partial class ViewerControl
         DestRect = new(snappedDestX, snappedDestY, destWidth, destHeight);
 
         _zooming.OldFactor = _zooming.Factor;
+
+        // 6. Sync the scrollbars with the new viewport
+        UpdateScrollbars();
+
+        // 7. Let mirrors follow the new viewport
+        OnRenderStateChanged();
     }
 
 
@@ -824,6 +832,7 @@ public partial class ViewerControl
     /// <param name="point">
     /// Client's cursor location to zoom into.
     /// </param>
+    /// <param name="requestRerender"><c>true</c> to redraw the viewer when the zoom changes.</param>
     /// <returns>
     ///   <list type="table">
     ///     <item><c>true</c> if the viewport is changed.</item>
@@ -832,7 +841,7 @@ public partial class ViewerControl
     /// </returns>
     public bool ZoomIn(Point? point = null, bool requestRerender = true)
     {
-        return ZoomByDeltaToPoint(Const.MOUSE_WHEEL_SCROLL_DELTA, point, requestRerender);
+        return ZoomByDeltaToPoint(Const.MOUSE_WHEEL_SCROLL_DELTA, point, requestRerender, useZoomLevels: true);
     }
 
 
@@ -842,6 +851,7 @@ public partial class ViewerControl
     /// <param name="point">
     /// Client's cursor location to zoom out.
     /// </param>
+    /// <param name="requestRerender"><c>true</c> to redraw the viewer when the zoom changes.</param>
     /// <returns>
     ///   <list type="table">
     ///     <item><c>true</c> if the viewport is changed.</item>
@@ -850,7 +860,7 @@ public partial class ViewerControl
     /// </returns>
     public bool ZoomOut(Point? point = null, bool requestRerender = true)
     {
-        return ZoomByDeltaToPoint(-Const.MOUSE_WHEEL_SCROLL_DELTA, point, requestRerender);
+        return ZoomByDeltaToPoint(-Const.MOUSE_WHEEL_SCROLL_DELTA, point, requestRerender, useZoomLevels: true);
     }
 
 
@@ -920,19 +930,19 @@ public partial class ViewerControl
     /// <param name="point">
     /// Client's cursor location to zoom out.
     /// </param>
+    /// <inheritdoc cref="ZoomIn" path="/param[@name='requestRerender']"/>
+    /// <param name="useZoomLevels"><c>true</c> to step through <see cref="ZoomLevels"/> when presets are available.</param>
     /// <returns>
     ///   <list type="table">
     ///     <item><c>true</c> if the viewport is changed.</item>
     ///     <item><c>false</c> if the viewport is unchanged.</item>
     ///   </list>
     /// </returns>
-    public bool ZoomByDeltaToPoint(double delta, Point? point = null, bool requestRerender = true)
+    public bool ZoomByDeltaToPoint(double delta, Point? point = null, bool requestRerender = true, bool useZoomLevels = false)
     {
         var newZoomFactor = _zooming.Factor;
-        var isZoomingByMouseWheel = Math.Abs(delta) == Const.MOUSE_WHEEL_SCROLL_DELTA;
 
-        // use zoom levels
-        if (ZoomLevels.Length > 0 && isZoomingByMouseWheel)
+        if (useZoomLevels && ZoomLevels.Length > 0)
         {
             var minZoomLevel = ZoomLevels[0];
             var maxZoomLevel = ZoomLevels[^1];
@@ -956,24 +966,52 @@ public partial class ViewerControl
         // use smooth zooming
         else
         {
-            var speed = delta / (ZoomInfo.MAX_ZOOM_SPEED - ZoomSpeed + 1);
-
-            // zoom in
-            if (delta > 0)
-            {
-                newZoomFactor = _zooming.Factor * (1f + speed);
-            }
-            // zoom out
-            else if (delta < 0)
-            {
-                newZoomFactor = _zooming.Factor / (1f - speed);
-            }
-
-            // limit zoom factor
-            newZoomFactor = Math.Min(Math.Max(MinZoom, newZoomFactor), MaxZoom);
+            newZoomFactor = GetSmoothZoomFactor(_zooming.Factor, delta);
         }
 
+        return ApplyZoomAtPoint(newZoomFactor, point, requestRerender);
+    }
 
+
+    /// <summary>
+    /// Calculates the zoom factor so opposite deltas undo each other within the zoom limits.
+    /// </summary>
+    private double GetSmoothZoomFactor(double factor, double delta)
+    {
+        var scale = 1 + Math.Abs(delta) / (ZoomInfo.MAX_ZOOM_SPEED - ZoomSpeed + 1);
+        var newFactor = delta > 0 ? factor * scale : factor / scale;
+        return Math.Min(Math.Max(MinZoom, newFactor), MaxZoom);
+    }
+
+
+    internal void ZoomByWheel(ViewerMouseWheelEventArgs e)
+    {
+        if (ZoomLevels.Length == 0)
+        {
+            if (IsX11DeviceScroll(e.Event)) ZoomByScrollDistance(e.Event.Delta.Y, e.Position);
+            else _ = ZoomByDeltaToPoint(e.Delta, e.Position);
+            return;
+        }
+
+        for (var i = 0; i < e.StepCount; i++)
+        {
+            if (!ZoomByDeltaToPoint(e.Delta, e.Position, useZoomLevels: true)) break;
+        }
+    }
+
+
+    // Equal scroll distances should give the same zoom even when the OS
+    // coalesces several events or delivers momentum separately.
+    private void ZoomByScrollDistance(double distance, Point position)
+    {
+        var scalePerUnit = 1 + 70 / (ZoomInfo.MAX_ZOOM_SPEED - ZoomSpeed + 1);
+        var factor = _zooming.Factor * Math.Pow(scalePerUnit, distance);
+        _ = ApplyZoomAtPoint(Math.Clamp(factor, MinZoom, MaxZoom), position, requestRerender: true);
+    }
+
+
+    private bool ApplyZoomAtPoint(double newZoomFactor, Point? point, bool requestRerender)
+    {
         if (newZoomFactor == _zooming.Factor) return false;
 
         var location = point ?? new Point(-1, -1);

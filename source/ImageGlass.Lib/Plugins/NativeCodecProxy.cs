@@ -1,6 +1,6 @@
 ﻿/*
 ImageGlass - A Fast, Seamless Photo Viewer
-Copyright (C) 2010 - 2026 DUONG DIEU PHAP
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
 Project homepage: https://imageglass.org
 
 This program is free software: you can redistribute it and/or modify
@@ -45,6 +45,12 @@ internal sealed unsafe class NativeCodecProxy : PhDisposable, ICodec
     private readonly PluginFailureManager _failureManager;
     private readonly HashSet<string> _supportedExtensionsSet;
     private readonly HashSet<string> _encodingExtensionsSet;
+    private readonly bool _hasSignatureProbe;
+
+    /// <summary>
+    /// How many leading bytes of a file the optional <see cref="IGCodecApi.CanHandleSignature"/> probe receives.
+    /// </summary>
+    internal const int SIGNATURE_PROBE_BYTES = 4096;
 
     /// <summary>
     /// Gets the plugin handle that owns this codec entry.
@@ -170,6 +176,9 @@ internal sealed unsafe class NativeCodecProxy : PhDisposable, ICodec
         SupportsStaticRasterEncoding = capability.SupportsStaticRasterEncoding;
         SupportsMultiFrameEncoding = capability.SupportsMultiFrameEncoding;
 
+        // read once while loaded: any later read of the table needs the live token
+        _hasSignatureProbe = PluginAbi.HasEntryPoint(codecApi, &codecApi->CanHandleSignature);
+
         // Evaluated once, so changing the choices needs Core.ReloadPluginCodecs.
         var (disabledDecode, disabledEncode) = PluginTrustPolicy.GetExtensionExclusions(plugin.PluginId);
 
@@ -223,7 +232,8 @@ internal sealed unsafe class NativeCodecProxy : PhDisposable, ICodec
         if (_failureManager.IsQuarantined(_plugin.PluginId)) return false;
         if (string.IsNullOrEmpty(filePath)) return false;
         var ext = Path.GetExtension(filePath);
-        return _supportedExtensionsSet.Contains(ext);
+        if (!_supportedExtensionsSet.Contains(ext)) return false;
+        return MatchesSignature(filePath);
     }
 
 
@@ -235,8 +245,61 @@ internal sealed unsafe class NativeCodecProxy : PhDisposable, ICodec
         if (!SupportsStaticRasterDecoding) return false;
         if (_failureManager.IsQuarantined(_plugin.PluginId)) return false;
         if (metadata is null || string.IsNullOrEmpty(metadata.FilePath)) return false;
-        return _supportedExtensionsSet.Contains(metadata.FileExtension);
+        if (!_supportedExtensionsSet.Contains(metadata.FileExtension)) return false;
+        return MatchesSignature(metadata.FilePath);
     }
+
+
+    /// <summary>
+    /// Asks the plugin's optional signature probe whether the file content is its format; <c>true</c> when it has no probe.
+    /// </summary>
+    private bool MatchesSignature(string filePath)
+    {
+        if (!_hasSignatureProbe) return true;
+
+        // an extension is shared by unrelated formats (.raw), so the content decides
+        Span<byte> header = stackalloc byte[SIGNATURE_PROBE_BYTES];
+        int length;
+        try
+        {
+            using var handle = File.OpenHandle(filePath, FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+            length = RandomAccess.Read(handle, header, 0);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+        if (length <= 0) return false;
+
+        // hold the plugin alive (see LoadMetadataCore)
+        if (!_plugin.LiveToken.TryEnter()) return false;
+        try
+        {
+            fixed (byte* pHeader = header)
+            {
+                var matched = _codecApi->CanHandleSignature(pHeader, length);
+                return matched != 0;
+            }
+        }
+        catch (Exception ex)
+        {
+            _failureManager.RecordSoftFailure(_plugin.PluginId,
+                $"managed exception during CanHandleSignature: {ex.Message}");
+            return false;
+        }
+        finally
+        {
+            _plugin.LiveToken.Exit();
+        }
+    }
+
+
+    /// <summary>
+    /// Whether the status refuses the file rather than failing on it, which hands it to the next codec.
+    /// </summary>
+    internal static bool IsDecline(IGStatus status)
+        => status is IGStatus.Unsupported or IGStatus.NotImplemented;
 
 
     /// <summary>
@@ -317,7 +380,7 @@ internal sealed unsafe class NativeCodecProxy : PhDisposable, ICodec
         var meta = new PhotoMetadata(filePath);
         if (!PluginAbi.HasEntryPoint(_codecApi, &_codecApi->LoadMetadata)) return meta;
 
-        // hold the plugin alive: a hot-disable could otherwise unmap it mid-call
+        // hold the plugin alive: a hot-disable could otherwise shut it down mid-call
         if (!_plugin.LiveToken.TryEnter()) return meta;
 
         // Register a host-side cancellation handle before crossing the ABI.
@@ -345,6 +408,12 @@ internal sealed unsafe class NativeCodecProxy : PhDisposable, ICodec
             if (status == IGStatus.Canceled)
             {
                 token.ThrowIfCancellationRequested();
+            }
+            if (IsDecline(status))
+            {
+                meta.Dispose();
+                throw new CodecDeclinedException(
+                    $"IGE: Native codec '{CodecId}' returned status {status} for the metadata of '{filePath}'.");
             }
             if (status == IGStatus.OK)
             {
@@ -445,6 +514,11 @@ internal sealed unsafe class NativeCodecProxy : PhDisposable, ICodec
             if (status == IGStatus.Canceled)
             {
                 token.ThrowIfCancellationRequested();
+            }
+            if (IsDecline(status))
+            {
+                throw new CodecDeclinedException(
+                    $"IGE: Native codec '{CodecId}' returned status {status} for '{filePath}'.");
             }
             if (status != IGStatus.OK)
             {
@@ -551,9 +625,7 @@ internal sealed unsafe class NativeCodecProxy : PhDisposable, ICodec
     private static void ReadPixelsInto(SKImage image, ref byte* pixels, ref nuint capacity,
         out IGPixelBuffer buffer, bool keepPrecision)
     {
-        // Unpremul because that is what every IGPixelFormat means to a plugin. Do NOT copy
-        // SkiaCodec.ToMagick, which uses Premul: handing premultiplied bytes over is a silent
-        // dark-halo bug on any image with alpha.
+        // Unpremul because that is what every IGPixelFormat means to a plugin; premultiplied bytes leave dark halos
         var (colorType, pixelFormat, bytesPerPixel) = keepPrecision
             ? ResolveEncodeFormat(image.ColorType)
             : (SKColorType.Bgra8888, IGPixelFormat.Bgra8Unorm, 4);
@@ -1015,6 +1087,7 @@ internal sealed unsafe class NativeCodecProxy : PhDisposable, ICodec
         // both SKColorSpace.CreateIcc and PhotoColorProfile copy what they need
         // synchronously, so we don't retain the pointer past this call.
         SKColorSpace? skiaCs = null;
+        var iccColorSpace = ImageMagick.ColorSpace.Undefined;
         if (info.IccProfileData != null && info.IccProfileSize > 0)
         {
             try
@@ -1025,10 +1098,15 @@ internal sealed unsafe class NativeCodecProxy : PhDisposable, ICodec
 
                 var bytes = iccSpan.ToArray();
                 var photoProfile = new PhotoColorProfile(bytes);
-                meta.ColorProfileName = photoProfile.GetIccDescription();
+                var description = photoProfile.GetIccDescription();
+                meta.ColorProfileName = description;
                 if (photoProfile.ProfileData is not null)
                 {
                     meta.MagickColorProfile = new ColorProfile(photoProfile.ProfileData);
+                    iccColorSpace = meta.MagickColorProfile.ColorSpace;
+
+                    // named as the Magick path names it, or a profile called "sRGB" collapses into the color space in the title
+                    meta.ColorProfileName = PhotoMetadata.FormatColorProfileName(description, iccColorSpace);
                 }
             }
             catch (Exception ex)
@@ -1045,6 +1123,13 @@ internal sealed unsafe class NativeCodecProxy : PhDisposable, ICodec
         {
             meta.SkiaColorSpace?.Dispose();
             meta.SkiaColorSpace = skiaCs;
+        }
+
+        // the profile's own color model, as the Magick path reports it; IsSrgb alone hid a P3 profile from the title
+        if (iccColorSpace != ImageMagick.ColorSpace.Undefined)
+        {
+            meta.ColorSpace = iccColorSpace;
+            return;
         }
 
         meta.ColorSpace = skiaCs is not null && skiaCs.IsSrgb

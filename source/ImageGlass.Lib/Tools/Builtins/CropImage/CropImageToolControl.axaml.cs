@@ -1,6 +1,6 @@
 /*
 ImageGlass - A Fast, Seamless Photo Viewer
-Copyright (C) 2010 - 2026 DUONG DIEU PHAP
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
 Project homepage: https://imageglass.org
 
 This program is free software: you can redistribute it and/or modify
@@ -24,7 +24,9 @@ using Avalonia.Threading;
 using ImageGlass.Common;
 using ImageGlass.Common.Localization;
 using ImageGlass.Common.Photoing;
+using ImageGlass.Common.Printing;
 using ImageGlass.Common.ServiceProviders;
+using ImageGlass.Common.Types;
 using ImageGlass.UI;
 using ImageGlass.UI.Viewer;
 using ImageGlass.UI.Windowing;
@@ -43,6 +45,8 @@ public partial class CropImageToolControl : PhControl, IToolControl
 
     public static string TOOL_ID => "Tool_CropImage";
     public string ToolId => TOOL_ID;
+    public string ToolName => Core.Lang[LangId.Menu_MnuCropTool];
+    public ResxIconId? ToolIcon => ResxIconId.IconToolCropImage;
     public bool HasSettingsUI => true;
     public object? Settings { get; private set; } = new CropImageConfig();
     public CropImageConfig Options => (CropImageConfig)Settings!;
@@ -74,6 +78,8 @@ public partial class CropImageToolControl : PhControl, IToolControl
         PART_BtnSaveAs.Click += PART_BtnSaveAs_Click;
         PART_BtnCrop.Click += PART_BtnCrop_Click;
         PART_BtnCopy.Click += PART_BtnCopy_Click;
+        PART_BtnPrint.Click += PART_BtnPrint_Click;
+        PART_BtnPrint.IsVisible = !FeatureManager.IsLocked(API.IG_Print);
 
         // subscribe to aspect ratio change
         PART_CmdAspectRatio.SelectionChanged += PART_CmdAspectRatio_SelectionChanged;
@@ -115,6 +121,7 @@ public partial class CropImageToolControl : PhControl, IToolControl
         PART_BtnSaveAs.Click -= PART_BtnSaveAs_Click;
         PART_BtnCrop.Click -= PART_BtnCrop_Click;
         PART_BtnCopy.Click -= PART_BtnCopy_Click;
+        PART_BtnPrint.Click -= PART_BtnPrint_Click;
 
         PART_CmdAspectRatio.SelectionChanged -= PART_CmdAspectRatio_SelectionChanged;
 
@@ -141,10 +148,11 @@ public partial class CropImageToolControl : PhControl, IToolControl
         base.OnIgLanguageChanged();
 
         PART_BtnReset.Text = Core.Lang[LangId.Tool_Crop_BtnReset];
-        PART_BtnSave.Text = Core.Lang[LangId.Tool_Crop_BtnSave];
-        PART_BtnSaveAs.Text = Core.Lang[LangId.Tool_Crop_BtnSaveAs];
+        PART_BtnSave.Text = Core.Lang[LangId.Menu_MnuSave];
+        PART_BtnSaveAs.Text = Core.Lang[LangId.Menu_MnuSaveAs];
         PART_BtnCrop.Text = Core.Lang[LangId.Tool_Crop_BtnCrop];
         PART_BtnCopy.Text = Core.Lang[LangId.Tool_Crop_BtnCopy];
+        PART_BtnPrint.Text = Core.Lang[LangId.Menu_MnuPrint];
 
         PART_CmdAspectRatio.Items[0] = Core.Lang[LangId.Tool_Crop_SelectionAspectRatio_FreeRatio];
         PART_CmdAspectRatio.Items[1] = Core.Lang[LangId.Tool_Crop_SelectionAspectRatio_Custom];
@@ -247,8 +255,10 @@ public partial class CropImageToolControl : PhControl, IToolControl
 
     private async void PART_BtnCrop_Click(object? sender, RoutedEventArgs e)
     {
-        var bitmap = Viewer.GetRenderedBitmap(true);
-        var photo = new Photo(bitmap);
+        // the copy becomes the photo's own image, so it is not copied a second time
+        using var shownState = Viewer.CaptureImageState();
+        using var bitmap = shownState?.CopyPixels(ViewerImageRegion.Selection);
+        var photo = new Photo(SkiaCodec.ToSKImageNoCopy(bitmap));
 
         await AppAPIProvider.LoadClipboardPhotoAsync(photo);
     }
@@ -257,6 +267,12 @@ public partial class CropImageToolControl : PhControl, IToolControl
     private async void PART_BtnCopy_Click(object? sender, RoutedEventArgs e)
     {
         await Core.API!.RunApiAsync(API.IG_CopyImagePixels);
+    }
+
+
+    private async void PART_BtnPrint_Click(object? sender, RoutedEventArgs e)
+    {
+        await Core.API!.RunApiAsync(API.IG_Print, nameof(PrintRegion.Selection));
     }
 
     #endregion // Control Events
@@ -579,6 +595,7 @@ public partial class CropImageToolControl : PhControl, IToolControl
         PART_BtnSaveAs.IsEnabled = hasSelection;
         PART_BtnCrop.IsEnabled = hasSelection;
         PART_BtnCopy.IsEnabled = hasSelection;
+        PART_BtnPrint.IsEnabled = hasSelection;
     }
 
 

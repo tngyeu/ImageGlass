@@ -1,6 +1,6 @@
 ﻿/*
 ImageGlass - A Fast, Seamless Photo Viewer
-Copyright (C) 2010 - 2026 DUONG DIEU PHAP
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
 Project homepage: https://imageglass.org
 
 This program is free software: you can redistribute it and/or modify
@@ -16,6 +16,7 @@ GNU General Public License for more details.
 You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
+using ImageGlass.UI.Viewer.Transitions;
 using System;
 using System.Threading;
 
@@ -71,5 +72,20 @@ public class PhotoLoadingOptions
     public bool UseCache { get; set; } = true;
     public bool ResetZoom { get; set; } = true;
     public ColorChannels Channels { get; set; } = ColorChannels.RGBA;
+
+    /// <summary>
+    /// Gets, sets the orientation the viewer shows the photo in, kept across a reload of the same photo.
+    /// </summary>
+    public ImageOrientation Orientation { get; set; } = ImageOrientation.Identity;
+
+    /// <summary>
+    /// Gets, sets whether the viewer shows the photo with inverted colors, kept across a reload of the same photo.
+    /// </summary>
+    public bool IsColorInverted { get; set; }
+
+    /// <summary>
+    /// Gets, sets the transition to play from the current photo, or <c>null</c> for none.
+    /// </summary>
+    public TransitionRequest? Transition { get; set; }
 }
 

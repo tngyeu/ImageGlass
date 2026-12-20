@@ -1,6 +1,6 @@
 /*
 ImageGlass - A Fast, Seamless Photo Viewer
-Copyright (C) 2010 - 2026 DUONG DIEU PHAP
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
 Project homepage: https://imageglass.org
 
 This program is free software: you can redistribute it and/or modify
@@ -39,6 +39,7 @@ public enum ConfigId
     ShowAppIcon,
     EnableMainWindowMaximized,
     EnableSettingsWindowMaximized,
+    EnablePrintWindowMaximized,
     EnableSlideshow,
     EnableSlideshowCountdown,
     EnableSlideshowRandomInterval,
@@ -75,6 +76,7 @@ public enum ConfigId
     EnableCutMultipleFiles,
     EnableFileWatcher,
     EnableAutoOpenNewAddedImage,
+    EnableAutoInstallUpdate,
     EnableDebug,
 
     #endregion // Boolean settings
@@ -89,9 +91,12 @@ public enum ConfigId
     SlideshowInterval,
     SlideshowIntervalTo,
     SlideshowImagesToNotifySound,
+    SlideshowTransitionDuration,
+    NavigationTransitionDuration,
     ThumbnailSize,
     GalleryCacheSizeInMb,
     GalleryColumns,
+    CacheMaxFiles,
     CacheMaxMemoryInMb,
     CacheMaxDimension,
     CacheMaxFileSizeInMb,
@@ -101,6 +106,7 @@ public enum ConfigId
     InAppMessageDuration,
     PreviewMinWidth,
     PreviewMinHeight,
+    CheckerboardSize,
 
     #endregion // Number settings
 
@@ -109,12 +115,15 @@ public enum ConfigId
 
     AutoUpdate,
     UpdateSkippedVersion,
+    UpdatePendingVersion,
     ColorProfile,
     LastSeenImagePath,
     LastOpenedTool,
     LastOpenedSetting,
     BackgroundColor,
     SlideshowBackgroundColor,
+    SlideshowTransition,
+    NavigationTransition,
     DarkTheme,
     LightTheme,
     Language,
@@ -125,6 +134,8 @@ public enum ConfigId
     #region Enum settings
 
     CheckerboardMode,
+    ViewerScrollbarMode,
+    ImageInfoOverlayMode,
     BrowsingMode,
     ImageLoadingOrder,
     ImageLoadingOrderType,
@@ -141,6 +152,7 @@ public enum ConfigId
 
     MainWindowBounds,
     SettingsWindowBounds,
+    PrintWindowBounds,
     ZoomLevels,
     EditApps,
     SingleFrameFormats,

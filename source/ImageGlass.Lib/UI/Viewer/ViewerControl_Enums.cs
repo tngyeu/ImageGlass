@@ -1,6 +1,6 @@
 ﻿/*
 ImageGlass - A Fast, Seamless Photo Viewer
-Copyright (C) 2010 - 2026 DUONG DIEU PHAP
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
 Project homepage: https://imageglass.org
 
 This program is free software: you can redistribute it and/or modify
@@ -48,6 +48,28 @@ public enum CheckerboardType
     /// Background is displayed only in the image region.
     /// </summary>
     Image = 2,
+}
+
+
+/// <summary>
+/// Specifies how the viewer shows its scrollbars when the image does not fit in it.
+/// </summary>
+public enum ScrollbarMode
+{
+    /// <summary>
+    /// No scrollbars.
+    /// </summary>
+    Never = 0,
+
+    /// <summary>
+    /// Thin scrollbars that expand while the pointer is over them.
+    /// </summary>
+    AutoHide = 1,
+
+    /// <summary>
+    /// Full scrollbars at all times.
+    /// </summary>
+    Always = 2,
 }
 
 
@@ -153,13 +175,6 @@ public enum ImageInterpolation : int
     /// Note: May produce slight 'ringing' artifacts on high-contrast edges.
     /// </summary>
     CubicCatmullRom,
-
-    /// <summary>
-    /// Anisotropic filtering.
-    /// Best for: Images rendered with perspective transforms or at extreme oblique angles.
-    /// Note: Requires mipmaps for efficiency.
-    /// </summary>
-    Anisotropic,
 
 }
 

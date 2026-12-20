@@ -12,9 +12,13 @@ Files used to build and distribute ImageGlass as a Flatpak.
 Build script: [`../script-pack-linux-x64-flatpak.sh`](../script-pack-linux-x64-flatpak.sh) (VS Code task: `pack-linux-x64-flatpak`).
 
 The manifest installs the prebuilt `publish-linux-x64` binary instead of compiling
-from source. Building .NET 10 AOT (trimming + SkiaSharp/HarfBuzz/Magick.NET native
+from source. Building .NET 11 AOT (trimming + SkiaSharp/HarfBuzz/Magick.NET native
 interop) offline on Flathub's builders isn't practical, so the manifest downloads a
 release tarball with a pinned sha256.
+
+That tarball also runs as-is outside Flatpak, on the host glibc, so the script links it
+against the same pinned glibc 2.31 sysroot as the AppImage; see
+[glibc floor](../appimage/README.md#glibc-floor).
 
 ## Build
 
@@ -23,7 +27,7 @@ release tarball with a pinned sha256.
 sudo apt install flatpak-builder
 flatpak install -y flathub org.freedesktop.Platform//25.08 org.freedesktop.Sdk//25.08
 
-# publish first (VS Code task: publish-linux-x64), then:
+# publishes its own AOT build; do not reuse the host-linked publish-linux-x64 output
 bash __assets/linux/script-pack-linux-x64-flatpak.sh
 ```
 
@@ -56,6 +60,17 @@ GPG_KEY="<your-key-id-or-email>" bash __assets/linux/script-pack-linux-x64-flatp
 ```
 
 Signing is optional for a single-file bundle; users can install it either way.
+
+### In-app updates
+
+A bundle install's origin remote (`imageglass-origin`) has no URL, so `flatpak update` answers
+"Nothing to do." ImageGlass Pro updates it in place instead: it downloads the release's
+`linux-x64-flatpak` artifact, checks its sha256, and runs `flatpak install --bundle` on the host
+through `flatpak-spawn --host`. That call is why `--talk-name=org.freedesktop.Flatpak` is needed.
+
+An install from a remote with a URL (Flathub, or the dev install `flatpak-builder --install`
+creates) stays check-only. A bundle installed over it keeps that origin but deploys a commit the
+remote does not have, so a later `flatpak update` can downgrade it.
 
 ## Submit to Flathub
 

@@ -1,6 +1,6 @@
 /*
 ImageGlass - A Fast, Seamless Photo Viewer
-Copyright (C) 2010 - 2026 DUONG DIEU PHAP
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
 Project homepage: https://imageglass.org
 
 This program is free software: you can redistribute it and/or modify
@@ -58,8 +58,12 @@ public partial class ViewerSettingsView : SettingsPageView
             LangId.Settings_EnableNavigationButtons, LangId.Settings_Appearance, true);
         BindToggle(PART_VectorRenderer, ConfigId.EnableVectorRenderer,
             LangId.Settings_EnableVectorRenderer, LangId.Settings_Appearance, true);
+        BindEnumDropdown(PART_ScrollbarMode, ConfigId.ViewerScrollbarMode, ScrollbarMode.Never,
+            LangId.Settings_ViewerScrollbarMode, LangId.Settings_Appearance);
         BindEnumDropdown(PART_CheckerboardMode, ConfigId.CheckerboardMode, CheckerboardType.None,
             LangId.Settings_CheckerboardMode, LangId.Settings_Appearance);
+        BindUIntSlider(PART_CheckerboardSize, ConfigId.CheckerboardSize,
+            LangId.Settings_CheckerboardSize, LangId.Settings_Appearance, 10u, PART_CheckerboardSizeLabel);
 
         // Panning (free & margin panning are Pro)
         BindToggle(PART_FreePan, ConfigId.EnableFreePan,

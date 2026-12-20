@@ -1,6 +1,6 @@
 ﻿/*
 ImageGlass - A Fast, Seamless Photo Viewer
-Copyright (C) 2010 - 2026 DUONG DIEU PHAP
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
 Project homepage: https://imageglass.org
 
 This program is free software: you can redistribute it and/or modify
@@ -44,10 +44,20 @@ public static partial class SkiaCodec
     private const long MAX_PIXEL_BUFFER_BYTES = int.MaxValue;
 
     /// <summary>
+    /// Maximum encoded file size to buffer for still images and thumbnails.
+    /// </summary>
+    private const long MAX_IN_MEMORY_FILE_BYTES = 64L * 1024 * 1024;
+
+    /// <summary>
     /// JPEG scales natively in the IDCT at eighths; largest-first to lose the least detail.
     /// </summary>
     private static readonly float[] NATIVE_DECODE_SCALES =
         [7 / 8f, 6 / 8f, 5 / 8f, 4 / 8f, 3 / 8f, 2 / 8f, 1 / 8f];
+
+    /// <summary>
+    /// Smallest row band a draw is split into; below it, handing a band to a thread costs more than drawing it.
+    /// </summary>
+    private const long MIN_DRAW_BAND_PIXELS = 1 << 18;
 
 
     /// <summary>
@@ -208,25 +218,55 @@ public static partial class SkiaCodec
         }
 
 
-        // B. Rasterize format
-        // 0. create Skia codec
-        var codec = SKCodec.Create(meta.FilePath);
-        var result = new SkiaDecoderOutput();
-        result.Size = new Size(codec.Info.Width, codec.Info.Height);
+        // B. Raster formats
+        var codec = CreateDecodeCodec(meta.FilePath, out var fileStream);
+        if (codec.IsDisposed()) return new();
 
-
-        // 1. read animated formats
-        if (codec.FrameCount > 0)
+        try
         {
-            var frames = meta.Frames.Select(f => (SKCodecFrameInfo)f.Animation!).ToArray();
-            result.Animator = new SkiaAnimator(codec, frames);
+            if (codec.FrameCount <= 0) return LoadSingleFrame(codec, meta, options);
+
+            // Even large animations must release the file so it can be renamed or deleted during playback.
+            if (fileStream is not null)
+            {
+                codec.Dispose();
+                codec = CreateDecodeCodec(meta.FilePath, out _, forceInMemory: true);
+                if (codec.IsDisposed()) return new();
+            }
+
+            var frames = meta.Frames.Select(f => f.Animation ?? CreateUnknownFrameInfo()).ToArray();
+            var result = new SkiaDecoderOutput
+            {
+                Size = new Size(codec.Info.Width, codec.Info.Height),
+                Animator = new SkiaAnimator(codec, frames),
+            };
+            codec = null; // the animator owns the codec
             return result;
         }
+        finally
+        {
+            codec?.Dispose();
+        }
+    }
 
 
-        // 2. read single-frame formats
+    /// <summary>
+    /// Decodes a still image at the requested size and orientation.
+    /// </summary>
+    private static SkiaDecoderOutput LoadSingleFrame(SKCodec codec, PhotoMetadata meta, PhotoReadOptions options)
+    {
+        var result = new SkiaDecoderOutput();
+
         // images past Skia's pixel-buffer ceiling decode at the largest native reduction that fits
         var decodeInfo = GetDecodableImageInfo(codec, out var decodeScale);
+
+        // a caller that asked for a size gets a native reduced decode, like Magick's ApplySizeSettings
+        if (TryGetRequestedDecodeInfo(codec, decodeInfo, options, out var requestedInfo))
+        {
+            decodeScale *= (double)requestedInfo.Width / decodeInfo.Width;
+            decodeInfo = requestedInfo;
+        }
+
         result.DecodeScale = decodeScale;
         result.Size = new Size(decodeInfo.Width, decodeInfo.Height);
 
@@ -236,10 +276,15 @@ public static partial class SkiaCodec
 
         if (codec.GetPixels(decodeInfo, bmpFrame.GetPixels(), codecOption) == SKCodecResult.Success)
         {
-            // 2.1 correct rotation
+            // piex reports no origin for most RAW containers, so fall back to the one the metadata Ping read
+            var origin = codec.EncodedOrigin is SKEncodedOrigin.TopLeft or SKEncodedOrigin.Default
+                ? meta.Orientation
+                : codec.EncodedOrigin;
+
+            // correct rotation
             if (options.CorrectRotation)
             {
-                if (TryApplyOrientation(bmpFrame, codec.EncodedOrigin, out var bmpOriented))
+                if (TryApplyOrientation(bmpFrame, origin, out var bmpOriented))
                 {
                     if (bmpOriented is not null)
                     {
@@ -263,10 +308,84 @@ public static partial class SkiaCodec
             }
         }
 
-        codec.Dispose();
-        codec = null;
-
         return result;
+    }
+
+
+    /// <summary>
+    /// Coalesces Skia's small reads on network shares without buffering large stills in full.
+    /// </summary>
+    private static SKCodec? CreateDecodeCodec(string filePath, out BufferedDecodeStream? fileStream,
+        bool forceInMemory = false)
+    {
+        fileStream = null;
+        var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete, bufferSize: 0, options: FileOptions.SequentialScan);
+        try
+        {
+            var length = fs.Length;
+            if (length == 0) return null;
+            if (forceInMemory || length <= MAX_IN_MEMORY_FILE_BYTES) return CreateInMemoryCodec(fs, length);
+
+            fileStream = new BufferedDecodeStream(fs, length);
+            var codec = SKCodec.Create(fileStream);
+            if (codec is not null) fs = null; // the codec owns the stream
+            return codec;
+        }
+        finally
+        {
+            fs?.Dispose();
+        }
+    }
+
+
+    private sealed class BufferedDecodeStream(FileStream file, long length)
+        : SKManagedStream(new BufferedStream(file, 1024 * 1024), disposeManagedStream: true)
+    {
+        public bool ReadFailed { get; private set; }
+
+        // Avoid querying the share for the length on each end-of-stream check.
+        protected override nint OnGetLength() => (nint)length;
+        protected override bool OnIsAtEnd() => ReadFailed || OnGetPosition() >= length;
+
+        // A disconnected share must not throw through Skia's native callbacks.
+        protected override nint OnRead(nint buffer, nint size) => Read(buffer, size, peek: false);
+        protected override nint OnPeek(nint buffer, nint size) => Read(buffer, size, peek: true);
+
+        private nint Read(nint buffer, nint size, bool peek)
+        {
+            if (ReadFailed) return 0;
+            try
+            {
+                return peek ? base.OnPeek(buffer, size) : base.OnRead(buffer, size);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                ReadFailed = true;
+                return 0;
+            }
+        }
+    }
+
+
+    /// <summary>
+    /// Reads directly into native memory so the codec holds no file handle.
+    /// </summary>
+    private static unsafe SKCodec? CreateInMemoryCodec(FileStream fs, long length)
+    {
+        // the codec keeps its own reference to the data
+        using var data = SKData.Create(length);
+        if (data.IsDisposed()) return null;
+        var buffer = (byte*)data.Data;
+
+        for (long offset = 0; offset < length;)
+        {
+            var chunk = (int)Math.Min(length - offset, int.MaxValue);
+            fs.ReadExactly(new Span<byte>(buffer + offset, chunk));
+            offset += chunk;
+        }
+
+        return SKCodec.Create(data);
     }
 
 
@@ -334,11 +453,15 @@ public static partial class SkiaCodec
     /// </summary>
     public static SKImage? LoadThumbnail(string filePath, int maxDimension)
     {
-        if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath)) return null;
+        if (string.IsNullOrEmpty(filePath)) return null;
 
         try
         {
-            using var codec = SKCodec.Create(filePath);
+            // Keep content probing for RAW previews without eagerly reading unsupported formats.
+            BufferedDecodeStream? fileStream = null;
+            using var codec = SkiaCodecAdapter.SupportsExtension(Path.GetExtension(filePath))
+                ? CreateDecodeCodec(filePath, out fileStream)
+                : SKCodec.Create(filePath);
             if (codec.IsDisposed()) return null;
 
             var origW = codec.Info.Width;
@@ -357,6 +480,8 @@ public static partial class SkiaCodec
             using var bmp = new SKBitmap(info);
 
             var result = codec.GetPixels(info, bmp.GetPixels());
+            // A transient read failure must not cache a partial thumbnail.
+            if (fileStream?.ReadFailed == true) return null;
             if (result is not SKCodecResult.Success and not SKCodecResult.IncompleteInput)
             {
                 return null;
@@ -394,6 +519,7 @@ public static partial class SkiaCodec
 
                 // write image data to file
                 imgM.Quality = quality;
+                MagickCodec.SetPngCompressionLevel(imgM, destFilePath, quality);
                 await imgM.WriteAsync(destFilePath, token);
             }
             else
@@ -449,6 +575,38 @@ public static partial class SkiaCodec
 
 
     /// <summary>
+    /// Narrows the decode to the size the caller asked for, using the codec's native scales.
+    /// </summary>
+    private static bool TryGetRequestedDecodeInfo(SKCodec codec, SKImageInfo currentInfo,
+        PhotoReadOptions options, out SKImageInfo output)
+    {
+        output = currentInfo;
+        if (options.Width == 0 || options.Height == 0) return false;
+        if (currentInfo.Width <= options.Width && currentInfo.Height <= options.Height) return false;
+
+        var scale = Math.Min((float)options.Width / currentInfo.Width,
+            (float)options.Height / currentInfo.Height);
+        var size = codec.GetScaledDimensions(scale);
+        if (size.Width <= 0 || size.Height <= 0 || size.Width >= currentInfo.Width) return false;
+
+        output = currentInfo.WithSize(size.Width, size.Height);
+        return true;
+    }
+
+
+    /// <summary>
+    /// Checks if the RAW embedded preview can be decoded and is at least the requested size.
+    /// </summary>
+    public static bool CanReadRawPreview(PhotoMetadata meta, int minWidth, int minHeight)
+    {
+        using var codec = SKCodec.Create(meta.FilePath);
+        if (codec.IsDisposed()) return false;
+
+        return codec.Info.Width >= minWidth && codec.Info.Height >= minHeight;
+    }
+
+
+    /// <summary>
     /// Derives bits per channel from a SkiaSharp color type.
     /// </summary>
     private static int GetBitsPerChannel(SKColorType colorType) => colorType switch
@@ -491,6 +649,7 @@ public static partial class SkiaCodec
 
         int frameCount = codec.FrameCount;
         var metadataList = new List<SKCodecFrameInfo>(frameCount);
+        var readCount = 0;
 
         for (int i = 0; i < frameCount; i++)
         {
@@ -498,11 +657,34 @@ public static partial class SkiaCodec
             if (codec.GetFrameInfo(i, out var info))
             {
                 metadataList.Add(info);
+                readCount++;
+            }
+            else
+            {
+                metadataList.Add(CreateUnknownFrameInfo());
             }
         }
 
+        // an animation whose every frame is unreadable is not usable; a still image keeps its empty list
+        if (frameCount > 0 && readCount == 0) return null;
+
         return metadataList;
     }
+
+
+    /// <summary>
+    /// Creates the stand-in for a frame whose info the codec cannot read.
+    /// </summary>
+    private static SKCodecFrameInfo CreateUnknownFrameInfo() => new()
+    {
+        // independent, so nothing composes itself onto a frame we know nothing about
+        RequiredFrame = -1,
+
+        // AnimatorImpl.GetFrameDelay substitutes its default for a zero delay
+        Duration = 0,
+
+        DisposalMethod = SKCodecAnimationDisposalMethod.Keep,
+    };
 
 
     /// <summary>
@@ -512,23 +694,8 @@ public static partial class SkiaCodec
     {
         if (imgSrc.IsDisposed() || transform is null || !transform.HasChanges) return null;
 
-        SKImage? result = null;
-
-        // flip
-        if (transform.Flips != FlipOptions.None)
-        {
-            var flipped = FlipImage(result ?? imgSrc, transform.Flips);
-            result?.Dispose();
-            result = flipped;
-        }
-
-        // rotation
-        if (transform.Rotation != 0)
-        {
-            var rotated = RotateImage(result ?? imgSrc, transform.Rotation);
-            result?.Dispose();
-            result = rotated;
-        }
+        // flips then rotation, as one exact right-angle orientation
+        var result = OrientImage(imgSrc, transform.Orientation);
 
         // invert color
         if (transform.IsColorInverted)
@@ -536,6 +703,68 @@ public static partial class SkiaCodec
             var inverted = InvertImageColors(result ?? imgSrc);
             result?.Dispose();
             result = inverted;
+        }
+
+        return result;
+    }
+
+
+    /// <summary>
+    /// Returns a new image mirrored and turned by <paramref name="orientation"/>, or <c>null</c> for the identity.
+    /// </summary>
+    public static SKImage? OrientImage(SKImage? imgSrc, ImageOrientation orientation)
+    {
+        if (imgSrc.IsDisposed() || orientation.IsIdentity) return null;
+
+        // the exact swapped size: a bounding box from sin/cos can gain a pixel on a long panorama
+        var (w, h) = (imgSrc.Width, imgSrc.Height);
+        var (outW, outH) = orientation.GetSize(w, h);
+
+        var info = new SKImageInfo(outW, outH, imgSrc.ColorType, imgSrc.AlphaType, imgSrc.ColorSpace);
+        using var surface = SKSurface.Create(info);
+        if (surface.IsDisposed()) return null;
+
+        // canvas transforms apply last-first: mirror about the source center, then turn about the output center
+        var canvas = surface.Canvas;
+        canvas.Translate(outW / 2f, outH / 2f);
+        canvas.RotateDegrees(orientation.Rotation);
+        if (orientation.IsMirrored) canvas.Scale(-1, 1);
+        canvas.Translate(-w / 2f, -h / 2f);
+        canvas.DrawImage(imgSrc, 0, 0, SKSamplingOptions.Default);
+
+        return surface.Snapshot();
+    }
+
+
+    /// <summary>
+    /// Returns a new image with the viewer edits in their one order (channels, invert, orientation), or <c>null</c> when there are none.
+    /// </summary>
+    public static SKImage? ApplyImageEdits(SKImage? imgSrc, ColorChannels channels, bool isColorInverted, ImageOrientation orientation)
+    {
+        if (imgSrc.IsDisposed()) return null;
+
+        SKImage? result = null;
+
+        // 1. color channels: pixel ops first, as geometry commutes with them
+        if (!channels.HasFlag(ColorChannels.RGBA))
+        {
+            result = FilterImageColorChannels(imgSrc, channels);
+        }
+
+        // 2. invert
+        if (isColorInverted)
+        {
+            var inverted = InvertImageColors(result ?? imgSrc);
+            result?.Dispose();
+            result = inverted;
+        }
+
+        // 3. orientation
+        var oriented = OrientImage(result ?? imgSrc, orientation);
+        if (oriented is not null)
+        {
+            result?.Dispose();
+            result = oriented;
         }
 
         return result;
@@ -566,7 +795,7 @@ public static partial class SkiaCodec
         using var surface = SKSurface.Create(info);
         if (surface.IsDisposed()) return null;
 
-        surface.Canvas.DrawImage(imgSrc, 0, 0, paint);
+        surface.Canvas.DrawImage(imgSrc, 0, 0, SKSamplingOptions.Default, paint);
         return surface.Snapshot();
     }
 
@@ -635,7 +864,7 @@ public static partial class SkiaCodec
             surface.Canvas.Clear(SKColors.Black);
         }
 
-        surface.Canvas.DrawImage(imgSrc, 0, 0, paint);
+        surface.Canvas.DrawImage(imgSrc, 0, 0, SKSamplingOptions.Default, paint);
         return surface.Snapshot();
     }
 
@@ -655,12 +884,12 @@ public static partial class SkiaCodec
         var w = imgSrc.Width;
         var h = imgSrc.Height;
 
-        // compute the bounding box of the rotated image
+        // compute the bounding box of the rotated image; cos(90) is not exactly 0, so ignore a sliver past a whole pixel
         var rad = degree * Math.PI / 180.0;
         var cos = Math.Abs(Math.Cos(rad));
         var sin = Math.Abs(Math.Sin(rad));
-        var outW = (int)Math.Ceiling(w * cos + h * sin);
-        var outH = (int)Math.Ceiling(w * sin + h * cos);
+        var outW = (int)Math.Ceiling(w * cos + h * sin - 1e-6);
+        var outH = (int)Math.Ceiling(w * sin + h * cos - 1e-6);
 
         var info = new SKImageInfo(outW, outH, imgSrc.ColorType, imgSrc.AlphaType, imgSrc.ColorSpace);
         using var surface = SKSurface.Create(info);
@@ -672,7 +901,7 @@ public static partial class SkiaCodec
         canvas.Translate(outW / 2f, outH / 2f);
         canvas.RotateDegrees((float)degree);
         canvas.Translate(-w / 2f, -h / 2f);
-        canvas.DrawImage(imgSrc, 0, 0);
+        canvas.DrawImage(imgSrc, 0, 0, SKSamplingOptions.Default);
 
         return surface.Snapshot();
     }
@@ -702,7 +931,7 @@ public static partial class SkiaCodec
             canvas.Scale(1, -1, 0, h / 2f);
         }
 
-        canvas.DrawImage(imgSrc, 0, 0);
+        canvas.DrawImage(imgSrc, 0, 0, SKSamplingOptions.Default);
         return surface.Snapshot();
     }
 
@@ -800,7 +1029,7 @@ public static partial class SkiaCodec
                         break;
                 }
 
-                canvas.DrawBitmap(bmpSrc, 0, 0);
+                canvas.DrawBitmap(bmpSrc, 0, 0, SKSamplingOptions.Default);
                 canvas.Flush();
             }
 
@@ -818,21 +1047,21 @@ public static partial class SkiaCodec
 
 
     /// <summary>
-    /// Converts the Skia's <see cref="SKEncodedOrigin"/> value to Magick's <see cref="OrientationType"/> value.
+    /// Converts the Skia's <see cref="SKEncodedOrigin"/> value to Magick's <see cref="Orientation"/> value.
     /// </summary>
-    public static OrientationType ToMagickOrientation(SKEncodedOrigin orientation)
+    public static Orientation ToMagickOrientation(SKEncodedOrigin orientation)
     {
         return orientation switch
         {
-            SKEncodedOrigin.TopLeft => OrientationType.TopLeft,
-            SKEncodedOrigin.TopRight => OrientationType.TopRight,
-            SKEncodedOrigin.BottomRight => OrientationType.BottomRight,
-            SKEncodedOrigin.BottomLeft => OrientationType.BottomLeft,
-            SKEncodedOrigin.LeftTop => OrientationType.LeftTop,
-            SKEncodedOrigin.RightTop => OrientationType.RightTop,
-            SKEncodedOrigin.RightBottom => OrientationType.RightBottom,
-            SKEncodedOrigin.LeftBottom => OrientationType.LeftBottom,
-            _ => OrientationType.Undefined,
+            SKEncodedOrigin.TopLeft => Orientation.TopLeft,
+            SKEncodedOrigin.TopRight => Orientation.TopRight,
+            SKEncodedOrigin.BottomRight => Orientation.BottomRight,
+            SKEncodedOrigin.BottomLeft => Orientation.BottomLeft,
+            SKEncodedOrigin.LeftTop => Orientation.LeftTop,
+            SKEncodedOrigin.RightTop => Orientation.RightTop,
+            SKEncodedOrigin.RightBottom => Orientation.RightBottom,
+            SKEncodedOrigin.LeftBottom => Orientation.LeftBottom,
+            _ => Orientation.Undefined,
         };
     }
 
@@ -840,7 +1069,7 @@ public static partial class SkiaCodec
     /// <summary>
     /// Converts the enum to an <see cref="SKSamplingOptions"/> struct.
     /// </summary>
-    public static SKSamplingOptions ToSamplingOptions(this ImageInterpolation interpolation, int maxAniso = 16)
+    public static SKSamplingOptions ToSamplingOptions(this ImageInterpolation interpolation)
     {
         return interpolation switch
         {
@@ -854,8 +1083,6 @@ public static partial class SkiaCodec
 
             ImageInterpolation.CubicMitchell => new SKSamplingOptions(SKCubicResampler.Mitchell),
             ImageInterpolation.CubicCatmullRom => new SKSamplingOptions(SKCubicResampler.CatmullRom),
-
-            ImageInterpolation.Anisotropic => new SKSamplingOptions(maxAniso),
 
             _ => SKSamplingOptions.Default,
         };
@@ -873,19 +1100,89 @@ public static partial class SkiaCodec
         // convert color space
         if (destColorSpace is not null)
         {
-            // Use SKSurface (not SKCanvas from SKBitmap) so that Skia's color
-            // management pipeline performs the ICC gamut conversion during draw.
             var info = new SKImageInfo(imgSrc.Width, imgSrc.Height,
                 imgSrc.ColorType, imgSrc.AlphaType, destColorSpace);
-            using var surface = SKSurface.Create(info);
-            if (surface is null) return false;
+            using var bmp = new SKBitmap();
+            var isAllocated = bmp.TryAllocPixels(info);
+            if (!isAllocated) return false;
 
-            surface.Canvas.DrawImage(imgSrc, 0, 0);
-            output = surface.Snapshot();
+            var isDrawn = TryDrawInBands(imgSrc, bmp);
+            if (!isDrawn) return false;
+
+            var converted = ToSKImageNoCopy(bmp);
+            if (converted is null) return false;
+
+            output = converted;
             return true;
         }
 
         return false;
+    }
+
+
+    /// <summary>
+    /// Draws <paramref name="image"/> converted to <paramref name="dest"/>'s format, in parallel row bands; <c>false</c> if Skia cannot.
+    /// </summary>
+    public static bool TryDrawInBands(SKImage image, SKBitmap dest)
+    {
+        var pixels = dest.GetPixels();
+        if (pixels == IntPtr.Zero) return false;
+
+        var info = dest.Info;
+        var rowBytes = dest.RowBytes;
+        var bandCount = GetDrawBandCount(image, info);
+
+        var surfaces = new SKSurface?[bandCount];
+        var canvases = new SKCanvas[bandCount];
+        var tops = new int[bandCount];
+        try
+        {
+            // a surface, not an SKCanvas over the bitmap, so Skia color-manages the draw; bands never share a row
+            for (var i = 0; i < bandCount; i++)
+            {
+                var top = (int)((long)info.Height * i / bandCount);
+                var bottom = (int)((long)info.Height * (i + 1) / bandCount);
+                var bandInfo = info.WithSize(info.Width, bottom - top);
+
+                var surface = SKSurface.Create(bandInfo, pixels + (nint)top * rowBytes, rowBytes);
+                if (surface is null) return false;
+
+                surfaces[i] = surface;
+                canvases[i] = surface.Canvas;
+                tops[i] = top;
+            }
+
+            Parallel.For(0, bandCount, i =>
+            {
+                canvases[i].DrawImage(image, 0, -tops[i], SKSamplingOptions.Default);
+            });
+
+            return true;
+        }
+        finally
+        {
+            foreach (var surface in surfaces)
+            {
+                surface?.Dispose();
+            }
+        }
+    }
+
+
+    /// <summary>
+    /// Number of row bands <see cref="TryDrawInBands"/> splits a draw of <paramref name="info"/> into.
+    /// </summary>
+    private static int GetDrawBandCount(SKImage image, SKImageInfo info)
+    {
+        // a lazy or GPU-backed image is not safe to read from several threads at once
+        if (image.IsLazyGenerated) return 1;
+        if (image.IsTextureBacked) return 1;
+
+        var bySize = (long)info.Width * info.Height / MIN_DRAW_BAND_PIXELS;
+        var byCores = Math.Min(info.Height, Environment.ProcessorCount * 2);
+        var maxBands = Math.Max(1, byCores);
+
+        return (int)Math.Clamp(bySize, 1, maxBands);
     }
 
 
@@ -1021,6 +1318,23 @@ public static partial class SkiaCodec
     {
         (SKColorSpace? ColorSpace, bool IsSupported) results = new(null, true);
 
+        // the app presents SDR, so an HDR display profile would convert every SDR image INTO PQ
+        static (SKColorSpace?, bool) AsSdrProfile(SKColorSpace? cs)
+        {
+            if (HdrToneMapper.IsHdrColorSpace(cs))
+            {
+                cs?.Dispose();
+                cs = null;
+            }
+            else if (cs?.IsSrgb == true)
+            {
+                // every sRGB profile is one shared wrapper, so any holder's Dispose would kill it; this one ignores Dispose
+                cs = SKColorSpace.CreateSrgb();
+            }
+
+            return (cs, cs is not null); // Skia does not support all profiles
+        }
+
 
         // 1. don't use color profile
         if (name.Equals(nameof(ColorProfileOption.None))) return results;
@@ -1029,12 +1343,10 @@ public static partial class SkiaCodec
         // 2. use current monitor profile
         if (name.Equals(nameof(ColorProfileOption.CurrentMonitorProfile)))
         {
-            if (string.IsNullOrEmpty(Core.ColorProfileProvider?.ProfilePath))
+            if (Core.ColorProfileProvider?.ProfileData is not { } data)
                 return results;
 
-            using var data = SKData.Create(Core.ColorProfileProvider.ProfilePath);
-            results.ColorSpace = CreateIccColorSpace(data);
-            results.IsSupported = results.ColorSpace is not null; // Skia does not support all profiles
+            (results.ColorSpace, results.IsSupported) = AsSdrProfile(CreateIccColorSpace(data));
 
             return results;
         }
@@ -1044,8 +1356,7 @@ public static partial class SkiaCodec
         var magickProfile = MagickCodec.GetBuiltinColorProfile(name);
         if (magickProfile is not null)
         {
-            results.ColorSpace = CreateIccColorSpace(magickProfile.ToReadOnlySpan());
-            results.IsSupported = results.ColorSpace is not null;
+            (results.ColorSpace, results.IsSupported) = AsSdrProfile(CreateIccColorSpace(magickProfile.ToReadOnlySpan()));
 
             return results;
         }
@@ -1055,8 +1366,7 @@ public static partial class SkiaCodec
         if (Path.Exists(name))
         {
             using var data = SKData.Create(name);
-            results.ColorSpace = CreateIccColorSpace(data);
-            results.IsSupported = results.ColorSpace is not null;
+            (results.ColorSpace, results.IsSupported) = AsSdrProfile(CreateIccColorSpace(data));
 
             return results;
         }
@@ -1085,6 +1395,13 @@ public static partial class SkiaCodec
     {
         decodeScale = 1;
         if (imgM is null) return null;
+
+        // an SDR hand-over (thumbnail, preview) must not carry a PQ/HLG tag, or a later
+        // conversion to the destination profile blows it out
+        if (!isHdr && HdrToneMapper.IsHdrColorSpace(srcColorSpace))
+        {
+            srcColorSpace = null;
+        }
 
         // prepare image info
         var alphaType = imgM.HasAlpha ? SKAlphaType.Unpremul : SKAlphaType.Opaque;
@@ -1318,8 +1635,22 @@ public static partial class SkiaCodec
 
 
     /// <summary>
-    /// Converts a finished bitmap to an image without copying its pixels; the image keeps
-    /// the buffer alive. Only call once nothing will draw into <paramref name="bmp"/> again.
+    /// Returns an independent raster copy of the image, keeping its color type, alpha type and color space.
+    /// </summary>
+    public static SKImage? CopyImage(SKImage? imgSrc)
+    {
+        if (imgSrc.IsDisposed()) return null;
+
+        var info = new SKImageInfo(imgSrc.Width, imgSrc.Height, imgSrc.ColorType, imgSrc.AlphaType, imgSrc.ColorSpace);
+        using var bmp = new SKBitmap(info);
+        if (!imgSrc.ReadPixels(info, bmp.GetPixels(), bmp.RowBytes, 0, 0)) return null;
+
+        return ToSKImageNoCopy(bmp);
+    }
+
+
+    /// <summary>
+    /// Converts a finished bitmap to an image sharing its pixels; only call once nothing draws into <paramref name="bmp"/> again.
     /// </summary>
     public static SKImage? ToSKImageNoCopy(SKBitmap? bmp)
     {
@@ -1349,7 +1680,8 @@ public static partial class SkiaCodec
     {
         if (skImg.IsDisposed()) return null;
 
-        var info = new SKImageInfo(skImg.Width, skImg.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
+        // Magick imports straight alpha, so premultiplied bytes would darken every semi-transparent pixel
+        var info = new SKImageInfo(skImg.Width, skImg.Height, SKColorType.Bgra8888, SKAlphaType.Unpremul);
         var rowBytes = info.Width * info.BytesPerPixel;
         var pixelBuffer = new byte[rowBytes * info.Height];
 

@@ -1,6 +1,6 @@
 ﻿/*
 ImageGlass - A Fast, Seamless Photo Viewer
-Copyright (C) 2010 - 2026 DUONG DIEU PHAP
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
 Project homepage: https://imageglass.org
 
 This program is free software: you can redistribute it and/or modify
@@ -92,6 +92,23 @@ public class PhotoTransform
     /// Default value is <c>-1</c>.
     /// </summary>
     public int FrameIndex { get; set; } = -1;
+
+
+    /// <summary>
+    /// Gets, sets the flips and rotation as one orientation, triggers the <see cref="Changed"/> event when changed.
+    /// </summary>
+    public ImageOrientation Orientation
+    {
+        get => ImageOrientation.From(_flipOptions, _rotation);
+        set
+        {
+            if (Orientation == value) return;
+
+            _flipOptions = value.Flips;
+            _rotation = value.Rotation;
+            Changed?.Invoke(this, EventArgs.Empty);
+        }
+    }
 
 
     /// <summary>

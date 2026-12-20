@@ -1,6 +1,6 @@
 ﻿/*
 ImageGlass - A Fast, Seamless Photo Viewer
-Copyright (C) 2010 - 2026 DUONG DIEU PHAP
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
 Project homepage: https://imageglass.org
 
 This program is free software: you can redistribute it and/or modify
@@ -17,7 +17,9 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 using Avalonia;
+using ImageGlass.Common.Loggers;
 using ImageMagick;
+using ImageMagick.Formats;
 using System;
 using System.Buffers.Binary;
 using System.IO;
@@ -33,14 +35,55 @@ public static partial class MagickCodec
 
 
     /// <summary>
+    /// Settings for reading an embedded preview, with a JPEG scale hint when a size was requested.
+    /// </summary>
+    private static MagickReadSettings GetPreviewReadSettings__(PhotoReadOptions options,
+        MagickReadSettings settings)
+    {
+        if (options.Width == 0 || options.Height == 0) return settings;
+
+        settings.SetDefines(new JpegReadDefines()
+        {
+            Size = new MagickGeometry(options.Width, options.Height),
+        });
+
+        return settings;
+    }
+
+
+    /// <summary>
+    /// Reads the size of the embedded RAW preview without decoding it.
+    /// </summary>
+    private static void ReadRawThumbnailSize__(PhotoMetadata meta)
+    {
+        meta.PreviewWidth = meta.PreviewHeight = 0;
+        if (meta.RawThumbnail is null) return;
+
+        try
+        {
+            using var probeM = new MagickImage();
+            probeM.Ping(meta.RawThumbnail.ToReadOnlySpan());
+
+            meta.PreviewWidth = probeM.Width;
+            meta.PreviewHeight = probeM.Height;
+        }
+        catch (Exception ex)
+        {
+            PhotoTrace.Mark("decode:raw-preview-unreadable", meta.FilePath, ex.Message);
+        }
+    }
+
+
+    /// <summary>
     /// Processes single-frame Magick image.
     /// Returns thumbnail image if requested.
     /// </summary>
     /// <param name="refImgM">Input Magick image to process</param>
     private static MagickImage? ProcessMagickImage__(MagickImage refImgM,
-        PhotoReadOptions options, PhotoMetadata meta, bool requestThumbnail)
+        PhotoReadOptions options, PhotoMetadata meta, bool requestThumbnail, out MagickColorConversion conversion)
     {
         IMagickImage? thumbM = null;
+        conversion = MagickColorConversion.None;
 
         // Ping exposes no ICC for JXL, so metadata can arrive marked SDR for a PQ image; correct
         // it from this fully-read copy before the transform below, which keys off meta.IsHdr.
@@ -53,8 +96,8 @@ public static partial class MagickCodec
             // Fetch the embedded thumbnail
             thumbM = meta.ExifProfile.CreateThumbnail();
             if (thumbM != null
-                && thumbM.Width > options.PreviewMinWidth
-                && thumbM.Height > options.PreviewMinHeight)
+                && thumbM.Width >= options.PreviewMinWidth
+                && thumbM.Height >= options.PreviewMinHeight)
             {
                 if (options.CorrectRotation) thumbM.AutoOrient();
 
@@ -78,19 +121,27 @@ public static partial class MagickCodec
             if (options.CorrectRotation) refImgM.AutoOrient();
 
 
-            // if always apply color profile
-            // or only apply color profile if there is an embedded profile.
-            // Skip for HDR images: tone mapping handles color space conversion;
-            // applying the monitor profile here would cause a double transform.
-            if (!meta.IsHdr
+            // HDR skips both: tone mapping converts its color space itself
+            if (!meta.IsHdr && options.SkipDisplayProfile)
+            {
+                // print wants true colors, which the display profile would bend toward one monitor
+                if (meta.MagickColorProfile is not null)
+                {
+                    refImgM.TransformColorSpace(meta.MagickColorProfile, ColorProfiles.SRGB);
+                    conversion = MagickColorConversion.ToSrgb;
+                }
+            }
+            else if (!meta.IsHdr
                 && (Core.Config.EnableAlwaysApplyColorProfile || meta.MagickColorProfile is not null))
             {
+                // the display profile applies when always on, or when the file embeds a profile
                 if (GetColorProfileByName(Core.Config.ColorProfile) is { } destIccProfile)
                 {
                     refImgM.TransformColorSpace(
                         //set default color profile to sRGB
                         meta.MagickColorProfile ?? ColorProfiles.SRGB,
                         destIccProfile);
+                    conversion = MagickColorConversion.ToDisplayProfile;
                 }
             }
 
@@ -131,12 +182,6 @@ public static partial class MagickCodec
     {
         if (transform == null) return;
 
-        // rotate
-        if (transform.Rotation != 0)
-        {
-            imgM.Rotate(transform.Rotation);
-        }
-
         // flip
         if (transform.Flips.HasFlag(FlipOptions.Horizontal))
         {
@@ -145,6 +190,12 @@ public static partial class MagickCodec
         if (transform.Flips.HasFlag(FlipOptions.Vertical))
         {
             imgM.Flip();
+        }
+
+        // rotate after flipping, the order ImageOrientation and SkiaCodec.TransformImage use
+        if (transform.Rotation != 0)
+        {
+            imgM.Rotate(transform.Rotation);
         }
 
         // invert color
@@ -178,6 +229,36 @@ public static partial class MagickCodec
         var newH = srcHeight * scale;
 
         return new Size(newW, newH);
+    }
+
+
+    /// <summary>
+    /// Gets the frame a multi-size icon opens on: the largest, then the deepest color, then the first.
+    /// </summary>
+    private static int GetDefaultIconFrameIndex__(MagickImageCollection imgC)
+    {
+        var bestIndex = 0;
+        var bestArea = 0UL;
+        var bestColorRank = 0;
+
+        for (var i = 0; i < imgC.Count; i++)
+        {
+            var frame = imgC[i];
+            var area = (ulong)frame.Width * frame.Height;
+
+            // a palette frame reports its palette size (2, 16, 256), a true color one reports none
+            var colorRank = frame.ColormapSize > 0 ? frame.ColormapSize : int.MaxValue;
+
+            var isLarger = area > bestArea;
+            var isDeeper = area == bestArea && colorRank > bestColorRank;
+            if (!isLarger && !isDeeper) continue;
+
+            bestIndex = i;
+            bestArea = area;
+            bestColorRank = colorRank;
+        }
+
+        return bestIndex;
     }
 
 
@@ -471,12 +552,11 @@ public static partial class MagickCodec
 
 
     /// <summary>
-    /// Detects HDR gain map by scanning the file for XMP metadata markers.
-    /// Covers JPEG Ultra HDR, HEIC/AVIF gain maps, and ISO 21496-1 standard gain maps.
+    /// Scans the file's XMP for a gain map (Ultra HDR, ISO 21496-1, Apple) and whether its base image is the HDR rendition.
     /// </summary>
-    private static bool DetectGainMap(string filePath)
+    private static (bool HasGainMap, bool IsBaseHdr) DetectGainMap(string filePath)
     {
-        if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath)) return false;
+        if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath)) return (false, false);
 
         // XMP metadata with gain map info is typically in the first 256 KB
         const int SCAN_SIZE = 256 * 1024;
@@ -491,16 +571,42 @@ public static partial class MagickCodec
             var span = buf.AsSpan();
 
             // Adobe/Google/ISO 21496-1 gain map namespace
-            if (span.IndexOf("hdrgm:Version"u8) >= 0) return true;
+            if (span.IndexOf("hdrgm:Version"u8) >= 0) return (true, IsGainMapBaseHdr(span));
 
             // Apple HDR gain map
-            if (span.IndexOf("HDRGainMap"u8) >= 0) return true;
+            if (span.IndexOf("HDRGainMap"u8) >= 0) return (true, false);
 
-            return false;
+            return (false, false);
         }
         catch { }
 
-        return false;
+        return (false, false);
+    }
+
+
+    /// <summary>
+    /// Checks the XMP for <c>hdrgm:BaseRenditionIsHDR="True"</c> or <c>hdrgm:BaseRendition="HDR"</c>.
+    /// </summary>
+    private static bool IsGainMapBaseHdr(ReadOnlySpan<byte> xmp)
+    {
+        ReadOnlySpan<byte> key = "hdrgm:BaseRendition"u8;
+        ReadOnlySpan<byte> isHdrSuffix = "IsHDR"u8;
+
+        var keyIndex = xmp.IndexOf(key);
+        if (keyIndex < 0) return false;
+
+        var rest = xmp[(keyIndex + key.Length)..];
+        if (rest.StartsWith(isHdrSuffix)) rest = rest[isHdrSuffix.Length..];
+
+        // the value follows an attribute's ="..." or an element's >
+        var valueIndex = rest.IndexOfAnyExcept(" \t\r\n=\"'>"u8);
+        if (valueIndex < 0) return false;
+
+        var value = rest[valueIndex..];
+        var isTrue = value.StartsWith("True"u8) || value.StartsWith("true"u8);
+        var isHdr = value.StartsWith("HDR"u8);
+
+        return isTrue || isHdr;
     }
 
 

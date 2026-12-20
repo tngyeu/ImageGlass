@@ -1,6 +1,6 @@
 ﻿/*
 ImageGlass - A Fast, Seamless Photo Viewer
-Copyright (C) 2010 - 2026 DUONG DIEU PHAP
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
 Project homepage: https://imageglass.org
 
 This program is free software: you can redistribute it and/or modify
@@ -75,6 +75,15 @@ public partial class PhotoManager
 
 
     /// <summary>
+    /// Whether photo caching runs at all: zeroing any one budget turns it off.
+    /// </summary>
+    public bool IsCachingEnabled => Core.Config.CacheMaxFiles > 0
+        && Core.Config.CacheMaxMemoryInMb > 0
+        && Core.Config.CacheMaxFileSizeInMb > 0
+        && Core.Config.CacheMaxDimension > 0;
+
+
+    /// <summary>
     /// Starts a background cache pass around the given center index, cancelling any pass already running.
     /// </summary>
     public void RequestCacheAround(int centerIndex)
@@ -94,10 +103,7 @@ public partial class PhotoManager
         // a slideshow preloads its next image even when general caching is off (budget = 0)
         var isSlideshow = Core.Slideshow?.IsRunning == true;
 
-        if (!isSlideshow
-            && (Core.Config.CacheMaxMemoryInMb == 0
-            || Core.Config.CacheMaxFileSizeInMb == 0
-            || Core.Config.CacheMaxDimension == 0)) return;
+        if (!isSlideshow && !IsCachingEnabled) return;
 
         // run on a dedicated thread to avoid thread pool starvation
         _ = Task.Factory.StartNew(
@@ -215,6 +221,7 @@ public partial class PhotoManager
     {
         try
         {
+            var maxFiles = Core.Config.CacheMaxFiles;
             var maxMemoryBytes = (long)Core.Config.CacheMaxMemoryInMb * 1024L * 1024L;
             var maxFileSizeBytes = (long)(Core.Config.CacheMaxFileSizeInMb * 1024.0 * 1024.0);
             var maxDimension = Core.Config.CacheMaxDimension;
@@ -251,6 +258,9 @@ public partial class PhotoManager
 
                 var isGuaranteed = idx == guaranteedIndex;
 
+                // the spiral is nearest-first, so everything past the cap is further from the viewer
+                if (!isGuaranteed && maxFiles > 0 && newCachedSet.Count >= maxFiles) break;
+
                 // already decoded, by an earlier pass or by the viewer
                 if (photo.State == PhotoState.Loaded)
                 {
@@ -259,6 +269,7 @@ public partial class PhotoManager
 
                     usedMemory += photoMem;
                     newCachedSet.Add(idx);
+                    usedMemory += await PrepareForDisplayAsync(photo, usedMemory, maxMemoryBytes, isGuaranteed, token);
                     continue;
                 }
 
@@ -268,6 +279,9 @@ public partial class PhotoManager
                     newCachedSet.Add(idx);
                     continue;
                 }
+
+                // decode under the same policy the viewer uses, or a cache hit later serves it wrong
+                photo.ReadOptions = PhotoReadOptions.FromConfig(photo.GetDefaultFrameIndex());
 
                 if (!isSlideshow)
                 {
@@ -282,7 +296,9 @@ public partial class PhotoManager
                         await photo.LoadMetadataAsync(useCache: true, token: token);
                         if (token.IsCancellationRequested) return;
 
-                        if (photo.Metadata.Width > maxDimension || photo.Metadata.Height > maxDimension)
+                        // cap what the decode will produce, not the sensor it came from
+                        var (decodeW, decodeH) = photo.EstimatedDecodeSize;
+                        if (decodeW > maxDimension || decodeH > maxDimension)
                         {
                             continue;
                         }
@@ -309,6 +325,7 @@ public partial class PhotoManager
                 var decodedMem = EstimatePhotoMemory(photo);
                 usedMemory += decodedMem > 0 ? decodedMem : estimatedMem;
                 newCachedSet.Add(idx);
+                usedMemory += await PrepareForDisplayAsync(photo, usedMemory, maxMemoryBytes, isGuaranteed, token);
             }
 
             if (token.IsCancellationRequested) return;
@@ -427,13 +444,38 @@ public partial class PhotoManager
 
 
     /// <summary>
+    /// Color-manages a cached photo ahead of its view when the budget has room, returning the bytes that added.
+    /// </summary>
+    private static async Task<long> PrepareForDisplayAsync(Photo photo, long usedMemory, long maxMemoryBytes,
+        bool isGuaranteed, CancellationToken token)
+    {
+        if (token.IsCancellationRequested) return 0;
+
+        // the main viewer renders HDR exactly when this setting says so
+        var pass = DisplayColorPass.For(photo.Metadata, Core.Config.EnableHdrToneMapping);
+        if (pass.IsNoOp) return 0;
+
+        // tone mapping ends in 8-bit, a profile conversion keeps the decoded depth
+        var bytesPerPixel = pass.IsHdr ? 4 : photo.BytesPerPixel;
+        var displayBytes = (long)photo.Width * photo.Height * bytesPerPixel;
+        if (!isGuaranteed && usedMemory + displayBytes > maxMemoryBytes) return 0;
+
+        var bytesBefore = photo.DisplayFrameBytes;
+        await photo.PrepareDisplayFrameAsync(pass, token);
+
+        return photo.DisplayFrameBytes - bytesBefore;
+    }
+
+
+    /// <summary>
     /// Real memory footprint of a loaded photo from its decoded pixel depth; <c>0</c> when not loaded.
     /// </summary>
     private static long EstimatePhotoMemory(Photo photo)
     {
         if (photo.State != PhotoState.Loaded) return 0;
 
-        return (long)photo.Width * photo.Height * photo.BytesPerPixel;
+        // a display frame a cache pass prepared is held beside the decoded one
+        return (long)photo.Width * photo.Height * photo.BytesPerPixel + photo.DisplayFrameBytes;
     }
 
 
@@ -442,14 +484,13 @@ public partial class PhotoManager
     /// </summary>
     private static long EstimatePhotoMemoryFromMetadata(Photo photo)
     {
-        var w = photo.Metadata.Width;
-        var h = photo.Metadata.Height;
+        var (w, h) = photo.EstimatedDecodeSize;
         if (w == 0 || h == 0) return 8L * 1024 * 1024; // fallback estimate: 8 MB
 
-        // a floor, not the truth: Magick's HDR path really lands on RgbaF32, corrected after the decode
-        var bytesPerPixel = photo.Metadata.BitsPerChannel > 8 ? 8 : 4;
+        // an embedded preview is 8-bit whatever the sensor depth
+        var isDeep = !photo.WillDecodeEmbeddedPreview && photo.Metadata.BitsPerChannel > 8;
 
-        return (long)w * h * bytesPerPixel;
+        return (long)w * h * (isDeep ? 8 : 4);
     }
 
 

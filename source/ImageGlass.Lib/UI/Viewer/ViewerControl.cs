@@ -1,6 +1,6 @@
 ﻿/*
 ImageGlass - A Fast, Seamless Photo Viewer
-Copyright (C) 2010 - 2026 DUONG DIEU PHAP
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
 Project homepage: https://imageglass.org
 
 This program is free software: you can redistribute it and/or modify
@@ -17,7 +17,9 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 using Avalonia;
+using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Input.Raw;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
 using ImageGlass.Common;
@@ -46,9 +48,17 @@ public partial class ViewerControl : PhControl
     // completes once the current photo is painted; null when nothing is pending
     internal TaskCompletionSource? _firstDrawTcs;
 
+    private MouseWheelEvent _lastWheelEvent;
+    private PointerWheelPlatformDeltaUnit _lastWheelUnit;
+    private double _wheelRemainder;
+
     private Point? _lastMousePanPoint = null; // mouse panning
     private Point? _lockZoomSavedSrcPoint; // saved pan position for LockZoom
     private Point? _mouseClickDownPoint = null; // track press point for click action
+
+    // the checkerboard is measured on the window's monitor, so it follows the window across monitors
+    private WindowBase? _window;
+    private Screens? _screens;
 
 
     // events
@@ -58,6 +68,13 @@ public partial class ViewerControl : PhControl
     public event TEventHandler<ViewerControl, ViewerPointerEventArgs>? ViewerPointerPressed;
     public event TEventHandler<ViewerControl, ViewerPointerClickEventArgs>? ViewerPointerClicked;
     public event TEventHandler<ViewerControl, ViewerMouseWheelEventArgs>? ViewerMouseWheel;
+
+
+    public ViewerControl()
+    {
+        InitScrollbars();
+        GestureRecognizers.Add(_pinchGesture);
+    }
 
 
     #region Public Properties
@@ -104,6 +121,18 @@ public partial class ViewerControl : PhControl
     public bool IsColorInverted { get; protected set; } = false;
 
 
+    /// <summary>
+    /// Gets, sets whether the viewer takes pointer and touch input; off for a display-only viewer.
+    /// </summary>
+    public bool IsInteractive
+    {
+        get => GetValue(IsInteractiveProperty);
+        set => SetValue(IsInteractiveProperty, value);
+    }
+    public static readonly StyledProperty<bool> IsInteractiveProperty =
+        AvaloniaProperty.Register<ViewerControl, bool>(nameof(IsInteractive), true);
+
+
     #endregion // Public Properties
 
 
@@ -119,6 +148,13 @@ public partial class ViewerControl : PhControl
         // suppress the default way to open context menu
         AddHandler(ContextRequestedEvent, OnContextMenuRequested, RoutingStrategies.Tunnel);
         RegisterTouchGestures();
+
+        AttachMirrorSource(MirrorSource);
+
+        _window = TopLevel.GetTopLevel(this) as WindowBase;
+        _window?.PositionChanged += Window_PositionChanged;
+        _screens = TopLevel.GetTopLevel(this)?.Screens;
+        _screens?.Changed += Screens_Changed;
     }
 
 
@@ -129,12 +165,37 @@ public partial class ViewerControl : PhControl
         Core.ColorProfileChanged -= Core_ColorProfileChanged;
 
         UnregisterTouchGestures();
+        _wheelRemainder = 0;
 
         // suppress the default way to open context menu
         RemoveHandler(ContextRequestedEvent, OnContextMenuRequested);
 
+        DetachMirrorSource(MirrorSource);
         DisposeCheckerboard();
         DisposeNativePhotoResources();
+
+        _window?.PositionChanged -= Window_PositionChanged;
+        _window = null;
+        _screens?.Changed -= Screens_Changed;
+        _screens = null;
+    }
+
+
+    private void Window_PositionChanged(object? sender, PixelPointEventArgs e)
+    {
+        if (CheckerboardMode == CheckerboardType.None || _window is null) return;
+
+        // a monitor with the same scale raises no DPI change, yet its density may differ
+        var screen = _window.Screens?.ScreenFromTopLevel(_window);
+        if (!Equals(screen, _checkerboardScreen)) InvalidateVisual();
+    }
+
+
+    private void Screens_Changed(object? sender, EventArgs e)
+    {
+        // a monitor swapped on the same port keeps its bounds, so measure again
+        _checkerboardScreen = null;
+        InvalidateVisual();
     }
 
 
@@ -161,6 +222,8 @@ public partial class ViewerControl : PhControl
             ResetZoom = false,
             UseCache = false,
             Channels = Core.ColorChannels,
+            Orientation = PhotoOrientation,
+            IsColorInverted = IsColorInverted,
         });
     }
 
@@ -187,6 +250,9 @@ public partial class ViewerControl : PhControl
 
         DisposeCheckerboard();
         InvalidateVisual();
+
+        // the zoom factor is in device pixels, so a mirror re-fits
+        OnRenderStateChanged();
     }
 
 
@@ -197,6 +263,13 @@ public partial class ViewerControl : PhControl
         // update drawing area
         if (e.Property == PaddingProperty || e.Property == BoundsProperty)
         {
+            // a mirror takes its whole viewport from the source on render
+            if (MirrorSource is not null)
+            {
+                InvalidateVisual();
+                return;
+            }
+
             Dispatcher.UIThread.Post(() =>
             {
                 DrawingArea = Bounds.Deflate(Padding);
@@ -209,8 +282,42 @@ public partial class ViewerControl : PhControl
         }
         else if (e.Property == EnableNavButtonsProperty)
         {
-            _navButtons.IsEnabled = (bool)e.NewValue!;
+            _navButtons.IsEnabled = (bool)e.NewValue! && IsInteractive;
         }
+        else if (e.Property == ScrollbarModeProperty)
+        {
+            ApplyScrollbarMode();
+        }
+        else if (e.Property == IsInteractiveProperty)
+        {
+            ApplyInteractivity();
+        }
+        else if (e.Property == MirrorSourceProperty)
+        {
+            OnMirrorSourceChanged(e.OldValue as ViewerControl, e.NewValue as ViewerControl);
+        }
+        else if (e.Property == EnableMirrorSyncProperty)
+        {
+            InvalidateVisual();
+        }
+        else if (e.Property == CheckerboardSizeProperty)
+        {
+            _checkerboard.Size = new Size(CheckerboardSize, CheckerboardSize);
+            InvalidateVisual();
+        }
+    }
+
+
+    /// <summary>
+    /// Turns input on or off; with hit testing off, no pointer, wheel or gesture reaches the viewer.
+    /// </summary>
+    private void ApplyInteractivity()
+    {
+        var isInteractive = IsInteractive;
+
+        IsHitTestVisible = isInteractive;
+        _navButtons.IsEnabled = isInteractive && EnableNavButtons;
+        ApplyScrollbarMode();
     }
 
 
@@ -224,6 +331,7 @@ public partial class ViewerControl : PhControl
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
         base.OnPointerPressed(e);
+        _pinchTarget = null;
 
         var p = e.GetCurrentPoint(this);
         var requestRerender = false;
@@ -359,41 +467,56 @@ public partial class ViewerControl : PhControl
     }
 
 
+    /// <summary>
+    /// Handles touchpad gestures and forwards mouse wheel input to <see cref="ViewerMouseWheel"/>.
+    /// </summary>
     protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
     {
         base.OnPointerWheelChanged(e);
+        if (!IsInteractive || e.Delta == default) return;
 
-        var delta = e.Delta.Y;
-        var deltaAbs = Math.Abs(delta);
+        e.Handled = true;
+
         var position = e.GetPosition(this);
-        var isPreciseScrolling = Core.ShellProvider?.HasPreciseScrollingDeltas() ?? false;
-        var isUsingTouchpad = isPreciseScrolling || deltaAbs != 1;
-
-        // Touchpad scrolling — keep existing behavior
-        if (isUsingTouchpad)
+        if (TryHandleTouchpadScroll(e, position))
         {
-            // horizontal component dominates -> horizontal pan gesture
-            var isScrollingHorz = Math.Abs(e.Delta.X) > Math.Abs(e.Delta.Y) * 1.5;
-
-            // Scroll Left/Right: Pan horizontally
-            if (isScrollingHorz)
-            {
-                // this touchpad path skips the RunApiAsync lock gate, so check the pan lock here
-                if (!FeatureManager.IsPanLocked()) PanTo(e.Delta.X * -50, e.Delta.Y * -50, position);
-                return;
-            }
-
-            // Scroll Up/Down: Zoom
-            delta *= 70;
-            if (!FeatureManager.IsZoomLocked()) _ = ZoomByDeltaToPoint(delta, position);
+            _wheelRemainder = 0;
             return;
         }
 
-        // Mouse wheel — raise event for external dispatch
-        delta *= Const.MOUSE_WHEEL_SCROLL_DELTA;
         var wheelEvent = GetMouseWheelEvent(e.KeyModifiers);
+        var delta = e.Delta.Y * Const.MOUSE_WHEEL_SCROLL_DELTA;
+        var stepCount = 1;
 
-        ViewerMouseWheel?.Invoke(this, new ViewerMouseWheelEventArgs(e, wheelEvent, delta, position));
+        // XInput2 reports raw device units, but Avalonia has already divided
+        // e.Delta by the device's scroll increment. Keep fractional notches.
+        var unit = e.PlatformDeltaInfo.Unit;
+        if (unit == PointerWheelPlatformDeltaUnit.Value120 || IsX11DeviceScroll(e))
+        {
+            if (_lastWheelUnit != unit || _lastWheelEvent != wheelEvent || _wheelRemainder * delta < 0)
+            {
+                _wheelRemainder = 0;
+            }
+
+            _lastWheelUnit = unit;
+            _lastWheelEvent = wheelEvent;
+            _wheelRemainder += unit == PointerWheelPlatformDeltaUnit.Value120 ? Math.Round(delta) : delta;
+            stepCount = (int)(Math.Abs(_wheelRemainder) / Const.MOUSE_WHEEL_SCROLL_DELTA);
+            _wheelRemainder %= Const.MOUSE_WHEEL_SCROLL_DELTA;
+        }
+        else
+        {
+            _wheelRemainder = 0;
+            if (unit == PointerWheelPlatformDeltaUnit.Detents)
+            {
+                stepCount = Math.Max(1, (int)Math.Abs(e.PlatformDeltaInfo.Value.Y));
+            }
+        }
+
+        ViewerMouseWheel?.Invoke(this, new ViewerMouseWheelEventArgs(e, wheelEvent, delta, position)
+        {
+            StepCount = stepCount,
+        });
     }
 
 
@@ -583,7 +706,10 @@ public partial class ViewerControl : PhControl
                 }
             }
 
+            // also covers a source swapped in without a new drawing region, e.g. the full image after a zoomed preview
+            UpdateScrollbars();
             InvalidateVisual();
+            OnRenderStateChanged();
         });
     }
 
@@ -625,6 +751,8 @@ public partial class ViewerControl : PhControl
             SKImageRef.Set(ref _imgRender, null);
             SKImageRef.Set(ref _imgHdrSource, null);
         }
+
+        OnRenderStateChanged();
     }
 
 
@@ -636,6 +764,7 @@ public partial class ViewerControl : PhControl
     {
         lock (_lock)
         {
+            _pinchTarget = null;
             CancelPreview();
             StopAnimator();
             SourceKind = PhotoSource.None;
@@ -666,6 +795,7 @@ public partial class ViewerControl : PhControl
     public void ClearPhotoTransforms()
     {
         IsColorInverted = false;
+        PhotoOrientation = ImageOrientation.Identity;
     }
 
 
@@ -682,6 +812,9 @@ public partial class ViewerControl : PhControl
             // save pan position for LockZoom before unloading
             _lockZoomSavedSrcPoint = ZoomMode == ZoomMode.LockZoom ? _logicalSrcPoint : null;
 
+            // capture the old frame for the transition while its images still exist
+            BeginTransition(options?.Transition);
+
             // unload current photo resources
             UnloadPhoto();
 
@@ -697,6 +830,10 @@ public partial class ViewerControl : PhControl
             _loadingOptions = options ?? new();
             _enablePanningVelocity = true;
             Photo = inputPhoto;
+
+            // a reload of the same photo keeps its edits
+            IsColorInverted = _loadingOptions.IsColorInverted;
+            PhotoOrientation = _loadingOptions.Orientation;
         }
 
 
@@ -968,6 +1105,9 @@ public partial class ViewerControl : PhControl
         // raw pre-tone-map HDR frame to keep for live re-tone-mapping (null = don't retain)
         SKImage? hdrRawToRetain = null;
 
+        // the frame with the edits a reload keeps, drawn from the first frame on
+        SKImage? editedFrame = null;
+
         try
         {
             // 2. check if photo error
@@ -1023,8 +1163,12 @@ public partial class ViewerControl : PhControl
                     SKImage? imgFrameColored;
                     using (e.Photo.PinBitmap())
                     {
-                        imgFrameColored = await ApplySkiaColorSpaceAsync(imgFrame, e.Photo.Metadata);
+                        imgFrameColored = await ApplySkiaColorSpaceAsync(imgFrame, e.Photo);
                     }
+
+                    // take the frame from the photo, or Photo.Unload frees it under our leases (the clipboard keeps its own)
+                    var ownsFrame = imgFrame is not null && !e.Photo.IsClipboard
+                        && e.Photo.ReleaseFrame(imgFrame);
 
                     if (imgFrameColored is not null)
                     {
@@ -1032,12 +1176,11 @@ public partial class ViewerControl : PhControl
                             $"applied (hdrToneMap={Core.Config.EnableHdrToneMapping && e.Photo.Metadata.IsHdr}, srcProfile={(string.IsNullOrEmpty(e.Photo.Metadata.ColorProfileName) ? "none" : e.Photo.Metadata.ColorProfileName)})");
 
                         // retain the pre-tone-map HDR frame for live re-tone-mapping, else free it
-                        // (never dispose the clipboard photo's frame)
-                        if (_liveHdrToneMapping && e.Photo.Metadata.IsHdr && !e.Photo.IsClipboard)
+                        if (ownsFrame && _liveHdrToneMapping && e.Photo.Metadata.IsHdr)
                         {
                             hdrRawToRetain = imgFrame;
                         }
-                        else if (!e.Photo.IsClipboard)
+                        else if (ownsFrame)
                         {
                             imgFrame?.Dispose();
                         }
@@ -1047,10 +1190,14 @@ public partial class ViewerControl : PhControl
                     else
                     {
                         PhotoTrace.Mark("viewer:color-managed", e.Photo.FilePath, "skipped");
+
+                        // the photo dropped it during the pass (unload or reload), so it is not ours to show
+                        if (!ownsFrame && !e.Photo.IsClipboard) imgFrame = null;
                     }
 
                     // IsDisposed, not null: a dead frame renders nothing yet claims the photo is shown
                     hasSource = !imgFrame.IsDisposed();
+                    if (hasSource) editedFrame = await BuildEditedFrameAsync(imgFrame);
                 }
             }
 
@@ -1070,7 +1217,10 @@ public partial class ViewerControl : PhControl
             lock (_lock)
             {
                 // update bitmap size after the preview is cancelled
-                BitmapSize = e.Photo.Size;
+                BitmapSize = editedFrame is not null ? new Size(editedFrame.Width, editedFrame.Height) : e.Photo.Size;
+
+                // the preview shows the photo unturned
+                if (editedFrame is not null && PhotoOrientation.SwapsAxes) prevSize = new Size(prevSize.Height, prevSize.Width);
 
                 // 5. calculate the source viewport to match with the preview
                 if (hasSource)
@@ -1087,6 +1237,8 @@ public partial class ViewerControl : PhControl
                     {
                         _isFirstDraw.SetTrue();
                         SKImageRef.Set(ref _imgSource, imgFrame);
+                        SKImageRef.Set(ref _imgRender, editedFrame);
+                        editedFrame = null;
 
                         // keep (or clear) the retained raw HDR frame for live re-tone-mapping
                         SKImageRef.Set(ref _imgHdrSource, hdrRawToRetain);
@@ -1150,7 +1302,16 @@ public partial class ViewerControl : PhControl
                             _lockZoomSavedSrcPoint = null;
                         }
 
-                        Refresh(_loadingOptions.ResetZoom);
+                        // fit now: a posted Refresh runs after the next render pass, which would draw this source with the preview's rects
+                        if (_loadingOptions.ResetZoom)
+                        {
+                            SetZoomMode();
+                            InvalidateVisual();
+                        }
+                        else
+                        {
+                            Refresh(false);
+                        }
                     }
                 }
             }
@@ -1192,9 +1353,11 @@ public partial class ViewerControl : PhControl
             imgFrame?.Dispose();
             imgFrame = null;
 
-            // free the retained raw HDR frame if we hadn't stored it yet
+            // free the retained raw HDR frame and the edited frame if we hadn't stored them yet
             hdrRawToRetain?.Dispose();
             hdrRawToRetain = null;
+            editedFrame?.Dispose();
+            editedFrame = null;
 
             animator?.Dispose();
             animator = null;
@@ -1242,6 +1405,7 @@ public partial class ViewerControl : PhControl
         }
 
         InvalidateVisual();
+        OnRenderStateChanged();
         OnPhotoFrameChanged(e);
     }
 
@@ -1285,38 +1449,64 @@ public partial class ViewerControl : PhControl
     /// </summary>
     public async Task ViewFrameAsync(uint frameIndex)
     {
-        if (Photo is null) return;
+        var photo = Photo;
+        if (photo is null) return;
 
         // pause the animator if it's running
         if (IsImageAnimating) StopAnimator();
 
-        var imgFrame = await Photo.GetFrameAsync(frameIndex);
+        // the page on screen is already ours, so asking for it again needs no decode
+        if (photo.Bitmap is not AnimatorImpl && photo.FrameIndex == (int)frameIndex)
+        {
+            lock (_lock)
+            {
+                if (_imgSource?.Image.IsDisposed() == false) return;
+            }
+        }
+
+        var imgFrame = await photo.GetFrameAsync(frameIndex);
         if (imgFrame is null) return;
+
+        // take a decoded frame before the pass, as the next frame switch disposes the photo's (animator frames stay the animator's)
+        var ownsFrame = photo.Bitmap is not AnimatorImpl && !photo.IsClipboard;
+        if (ownsFrame && !photo.ReleaseFrame(imgFrame)) return;
 
         // apply color space off the UI thread
         SKImage? colored;
-        using (Photo.PinBitmap())
+        using (photo.PinBitmap())
         {
-            colored = await ApplySkiaColorSpaceAsync(imgFrame, Photo.Metadata);
+            colored = await ApplySkiaColorSpaceAsync(imgFrame, photo);
         }
 
+        if (colored is not null && ownsFrame) imgFrame.Dispose();
         var sourceImg = colored ?? imgFrame;
+
+        // a turned or filtered page keeps its edits, applied before its first draw so it never flashes without them
+        var editedImg = await BuildEditedFrameAsync(sourceImg);
 
         lock (_lock)
         {
+            // another photo took over during the pass, so nothing here is shown
+            if (!ReferenceEquals(Photo, photo))
+            {
+                if (ownsFrame || colored is not null) sourceImg.Dispose();
+                editedImg?.Dispose();
+                return;
+            }
+
             _mipmapCache?.Dispose();
             _mipmapCache = null;
 
-            SKImageRef.Set(ref _imgRender, null);
+            SKImageRef.Set(ref _imgRender, editedImg);
             SKImageRef.Set(ref _imgSource, sourceImg);
             _isFirstDraw.SetTrue();
         }
 
-        // variable-size frames: each frame is its own canvas. Photo.Size still reports
-        // the metadata size for animated sources, so measure the decoded frame itself.
-        var frameSize = sourceImg.IsDisposed()
-            ? Photo.Size
-            : new Size(sourceImg.Width, sourceImg.Height);
+        // each frame is its own canvas, and Photo.Size reports the metadata size, so measure the shown frame
+        var shownImg = editedImg ?? sourceImg;
+        var frameSize = shownImg.IsDisposed()
+            ? photo.Size
+            : new Size(shownImg.Width, shownImg.Height);
 
         if (frameSize != BitmapSize)
         {

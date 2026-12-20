@@ -1,6 +1,6 @@
-/*
+﻿/*
 ImageGlass - A Fast, Seamless Photo Viewer
-Copyright (C) 2010 - 2026 DUONG DIEU PHAP
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
 Project homepage: https://imageglass.org
 
 This program is free software: you can redistribute it and/or modify
@@ -27,6 +27,7 @@ using ImageGlass.Common.Loggers;
 using ImageGlass.Common.Photoing;
 using ImageGlass.Common.ServiceProviders;
 using ImageGlass.Common.ServiceProviders.Licensing;
+using ImageGlass.Common.ServiceProviders.Update;
 using ImageGlass.Common.Types;
 using ImageGlass.Plugins;
 using ImageGlass.SDK.Plugins;
@@ -131,9 +132,9 @@ public static class Core
 
 
     /// <summary>
-    /// Provides the update service for checking and downloading app updates.
+    /// Checks for app updates and, where the packaging format allows, installs them in place.
     /// </summary>
-    public static UpdateProvider Update { get; set; } = null!;
+    public static IUpdateProvider UpdateProvider { get; set; } = new UpdateProvider();
 
 
     /// <summary>
@@ -223,6 +224,12 @@ public static class Core
     /// Gets or sets the HDR tone mapping options used when rendering high dynamic range images.
     /// </summary>
     public static HdrToneMappingOptions HdrToneMappingConfig { get; set; } = new();
+
+
+    /// <summary>
+    /// Whether a verified update package is downloaded and waiting to be installed.
+    /// </summary>
+    public static bool HasPendingUpdate => !string.IsNullOrWhiteSpace(Config?.UpdatePendingVersion);
 
 
     /// <summary>
@@ -321,6 +328,8 @@ public static class Core
         Core.Slideshow?.Dispose();
         Core.Slideshow = null;
 
+        ProjectorToolControl.DisposeManager();
+
         Core.Photos.Dispose();
         Core.ColorProfileProvider?.Dispose();
         Core.ColorProfileProvider = null;
@@ -328,6 +337,8 @@ public static class Core
         Core.FileSearchProvider?.Dispose();
         Core.FileSearchProvider = null!;
 
+        // the request must reach the shell provider before it goes away
+        SleepGuard.ReleaseAll();
         Core.ShellProvider?.Dispose();
         Core.ShellProvider = null;
     }
@@ -351,8 +362,8 @@ public static class Core
             StartupTrace.Mark("plugins:discover:begin");
             var pluginsDir = BHelper.ConfigDir(Dir.Plugins);
 
-            // reap stashed installs before any library loads
-            PluginRegistry.CleanupTrashDirs(pluginsDir);
+            // reap the previous session's stashed installs + shadow copies before any library loads
+            PluginRegistry.CleanupStaleDirs(pluginsDir);
 
             var discovered = PluginRegistry.DiscoverManifests(pluginsDir);
 
@@ -499,31 +510,42 @@ public static class Core
 
         if (!oldDecodeExts.SetEquals(newDecodeExts))
         {
-            InvalidateCodecsAndReload();
+            AppAPIProvider.IG_Reload(false);
             AppAPIProvider.IG_ReloadList();
         }
     }
 
 
     /// <summary>
-    /// Hot-loads a plugin just enabled (after <c>PluginTrustPolicy.TrustAsync</c>) and reloads the
-    /// current photo. Returns <c>false</c> if it could not be loaded (quarantined, ABI mismatch, ...).
+    /// Hot-loads a plugin just trusted; <paramref name="formatsOff"/> excludes all its formats first. <c>false</c> if it did not load.
     /// </summary>
-    public static async Task<bool> EnablePluginAsync(PluginManifest manifest, string pluginDir)
+    public static async Task<bool> EnablePluginAsync(PluginManifest manifest, string pluginDir,
+        bool formatsOff = false)
     {
         if (PluginRegistry.IsLoaded(manifest.Id)) return true;
 
-        var extensions = new List<string>();
-
         // native load + SHA-256 hashing is I/O; keep it off the UI thread
-        var loaded = await Task.Run(() => RegisterPluginCodecs(manifest, pluginDir, extensions));
-        if (!loaded) return false;
+        var handle = await Task.Run(() => PluginRegistry.LoadAndProbe(manifest, pluginDir));
+        if (handle is null) return false;
+
+        // the declared formats are only known once loaded, and the proxies read the exclusions
+        if (formatsOff)
+        {
+            var (decode, encode) = PluginRegistry.GetDeclaredCodecExtensions(manifest.Id);
+            await PluginTrustPolicy.SetExtensionExclusionsAsync(manifest.Id, decode, encode);
+        }
+
+        var extensions = new List<string>();
+        var registered = RegisterProxies(handle, extensions);
 
         // plugin formats are not persisted; purge any leftovers older versions baked in
         if (extensions.Count > 0) Config.PurgePluginFileFormats(extensions);
 
+        // loaded with every format off: no codec changed
+        if (!registered) return true;
+
         Photos.ClearCache();
-        InvalidateCodecsAndReload();
+        AppAPIProvider.IG_Reload(false);
 
         // the plugin's formats are now live -> rebuild the image list so they become browsable
         if (extensions.Count > 0) AppAPIProvider.IG_ReloadList();
@@ -533,12 +555,12 @@ public static class Core
 
 
     /// <summary>
-    /// Hot-unloads a plugin the user just disabled (after <c>PluginTrustPolicy.DisableAsync</c>):
-    /// unregisters its codecs, frees the native library, and reloads the current photo.
+    /// Hot-disables a plugin the user just disabled (after <c>PluginTrustPolicy.DisableAsync</c>):
+    /// unregisters its codecs, shuts the plugin down, and reloads the current photo.
     /// </summary>
     public static void DisablePlugin(string pluginId)
     {
-        // free cached plugin buffers + cancel caching before the library is unloaded
+        // free cached plugin buffers + cancel caching before the plugin is shut down
         Photos.ClearCache();
 
         List<NativeCodecProxy>? proxies;
@@ -556,10 +578,10 @@ public static class Core
             }
         }
 
-        // frees the native library; late buffer releases are gated by PluginLiveToken
+        // shuts the plugin down; late buffer releases are gated by PluginLiveToken
         PluginRegistry.UnloadPlugin(pluginId);
 
-        InvalidateCodecsAndReload();
+        AppAPIProvider.IG_Reload(false);
     }
 
 
@@ -586,17 +608,6 @@ public static class Core
         }
 
         return set;
-    }
-
-
-    /// <summary>
-    /// Drops the codec-selection caches and reloads the current photo (keeping zoom + pan) so a
-    /// plugin enable/disable takes effect immediately.
-    /// </summary>
-    private static void InvalidateCodecsAndReload()
-    {
-        CodecRegistry.InvalidateSelectionCaches();
-        AppAPIProvider.IG_Reload(false);
     }
 
 
@@ -734,7 +745,7 @@ public static class Core
         Resx.Set(ResxId.IG_BackgroundNeutralBrush, bgNeutral.ToBrush());
         Resx.Set(ResxId.IG_BorderNeutralBrush, borderNeutral.ToBrush());
         Resx.Set(ResxId.IG_BorderControlBrush, borderControl.ToBrush());
-        Resx.Set(ResxId.IG_MessageBackgroundBrush, bgColor.A(200).ToBrush());
+        Resx.Set(ResxId.IG_OverlayBackgroundBrush, bgColor.A(220).ToBrush());
 
 
         // update text color
@@ -838,6 +849,13 @@ public static class Core
         }
 
         Resx.Set(ResxId.IG_ToolHostBackgroundBrush, toolHostBg.ToBrush());
+
+
+        // 5. a projector presents the photo to an audience, like a slideshow does
+        var projectorBg = BHelper.ColorFromHex(Config.SlideshowBackgroundColor, AccentColor);
+        if (projectorBg.IsEmpty) projectorBg = bgColor;
+
+        Resx.Set(ResxId.IG_ProjectorBackgroundBrush, projectorBg.ToBrush());
     }
 
 
@@ -867,6 +885,7 @@ public static class Core
         Resx.Set(ResxId.SystemAccentColorDark1, accentDark1);
         Resx.Set(ResxId.SystemAccentColorDark2, accentDark2);
         Resx.Set(ResxId.SystemAccentColorDark3, accentDark3);
+        Resx.Set(ResxId.IG_AccentBrush, accent.ToBrush());
 
         // accent-colored text: the raw accent is too dark on a dark background,
         // so lighten it in dark mode and darken it in light mode for contrast
@@ -964,8 +983,11 @@ public static class Core
     /// </summary>
     public static async Task<string?> SavePhotoAsTempFileAsync(string ext = ".png")
     {
-        // 1. check if we can use the current clipboard image path
-        if (File.Exists(Core.TempImagePath))
+        var photo = Core.ClipboardImage ?? Core.Photos.Current;
+        var state = new TempImageState(photo, Core.ImageTransform.Orientation, Core.ImageTransform.IsColorInverted);
+
+        // 1. reuse the temp file only when it was written for this photo in this exact state
+        if (File.Exists(Core.TempImagePath) && state == _tempImageState)
         {
             var extension = Path.GetExtension(Core.TempImagePath);
 
@@ -981,15 +1003,18 @@ public static class Core
 
 
         // 3. save the photo to file
-        var photo = Core.ClipboardImage ?? Core.Photos.Current;
         if (photo is not null)
         {
             try
             {
+                // SetPngCompressionLevel turns quality 10 into zlib level 1, ~4x faster than the default 6
+                var quality = ext.Equals(".png", StringComparison.OrdinalIgnoreCase) ? 10u : 85u;
+
                 // save photo as file
-                await photo.SaveAsAsync(tempFilePath, Core.ImageTransform, 85);
+                await photo.SaveAsAsync(tempFilePath, Core.ImageTransform, quality);
 
                 Core.TempImagePath = tempFilePath;
+                _tempImageState = state;
             }
             catch
             {
@@ -999,6 +1024,11 @@ public static class Core
 
         return Core.TempImagePath;
     }
+
+
+    // the photo and transform the temp file was written with
+    private static TempImageState _tempImageState;
+    private readonly record struct TempImageState(Photo? Photo, ImageOrientation Orientation, bool IsColorInverted);
 
 
     /// <summary>
@@ -1024,13 +1054,11 @@ public static class Core
         var results = SkiaCodec.GetColorProfileByName(Core.Config.ColorProfile);
         Core.IsDestColorProfileSupported = results.IsSupported;
 
-        // Codec selection depends on IsDestColorProfileSupported, so drop the cached winners
-        // (a codec chosen while Skia was ineligible must not stay stuck decoding).
-        Core.CodecRegistry.InvalidateSelectionCaches();
-
-        // apply the new profile and notify
-        Core.DestColorProfile?.Dispose();
+        // apply the new profile and notify; Skia can hand back the same object, which must stay alive
+        var oldProfile = Core.DestColorProfile;
         Core.DestColorProfile = results.ColorSpace;
+        if (!ReferenceEquals(oldProfile, results.ColorSpace)) oldProfile?.Dispose();
+
         Core.OnColorProfileChanged(requiresPhotoReload);
     }
 

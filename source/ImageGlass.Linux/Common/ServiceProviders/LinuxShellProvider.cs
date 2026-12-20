@@ -1,6 +1,6 @@
 /*
 ImageGlass - A Fast, Seamless Photo Viewer
-Copyright (C) 2010 - 2026 DUONG DIEU PHAP
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
 Project homepage: https://imageglass.org
 
 This program is free software: you can redistribute it and/or modify
@@ -16,6 +16,8 @@ GNU General Public License for more details.
 You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
+using Avalonia;
+using Avalonia.Platform;
 using ImageGlass.Common;
 using ImageGlass.Common.ServiceProviders;
 using ImageGlass.Common.Types;
@@ -27,6 +29,10 @@ namespace ImageGlass.Linux.Common.ServiceProviders;
 
 internal class LinuxShellProvider : PhDisposable, IShellProvider
 {
+    public IDisposable? WatchTouchpadPinch(IPlatformHandle window, Action<Point, double> onPinch)
+        => window.HandleDescriptor == "XID" ? X11PinchListener.TryCreate(window.Handle, onPinch) : null;
+
+
     private static readonly string _desktopFileId = $"imageglass.desktop";
 
 
@@ -99,6 +105,7 @@ internal class LinuxShellProvider : PhDisposable, IShellProvider
     {
         base.OnDisposing();
         AllowSleep();
+        LinuxScreenApi.Close();
         ForegroundShell = null;
     }
 
@@ -309,6 +316,12 @@ internal class LinuxShellProvider : PhDisposable, IShellProvider
     /// <inheritdoc/>
     /// </summary>
     public void AllowSleep() => LinuxPowerApi.AllowSleep();
+
+
+    /// <summary>
+    /// <inheritdoc/>
+    /// </summary>
+    public Size? GetScreenPhysicalSize(Screen screen) => LinuxScreenApi.GetPhysicalSize(screen.Bounds);
 
 
 

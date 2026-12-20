@@ -1,6 +1,6 @@
 ﻿/*
 ImageGlass - A Fast, Seamless Photo Viewer
-Copyright (C) 2010 - 2026 DUONG DIEU PHAP
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
 Project homepage: https://imageglass.org
 
 This program is free software: you can redistribute it and/or modify
@@ -86,6 +86,12 @@ public class ViewerMouseWheelEventArgs(PointerWheelEventArgs e, MouseWheelEvent 
     /// Already multiplied by <see cref="Const.MOUSE_WHEEL_SCROLL_DELTA"/>.
     /// </summary>
     public double Delta => delta;
+
+    /// <summary>
+    /// Gets the number of completed notches, or zero for a partial step.
+    /// The sign of <see cref="Delta"/> determines the direction.
+    /// </summary>
+    public int StepCount { get; init; } = 1;
 
     /// <summary>
     /// Gets the pointer position relative to the viewer control.

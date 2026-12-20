@@ -1,6 +1,6 @@
 ﻿/*
 ImageGlass - A Fast, Seamless Photo Viewer
-Copyright (C) 2010 - 2026 DUONG DIEU PHAP
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
 Project homepage: https://imageglass.org
 
 This program is free software: you can redistribute it and/or modify
@@ -25,6 +25,7 @@ public enum API
     IG_OpenPath,
     IG_ViewByStep,
     IG_ViewByIndex,
+    IG_ViewSiblingDirPhotos,
     IG_OpenSettings,
     IG_ApplySettings,
 
@@ -126,6 +127,7 @@ public enum API
     IG_OpenAboutWindow,
     IG_ManageLicense,
     IG_CheckForUpdate,
+    IG_InstallUpdate,
     IG_ReportIssue,
     IG_QuickSetup,
     IG_SetDefaultPhotoViewer,

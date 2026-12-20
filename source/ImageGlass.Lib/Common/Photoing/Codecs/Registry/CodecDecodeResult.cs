@@ -1,6 +1,6 @@
 /*
 ImageGlass - A Fast, Seamless Photo Viewer
-Copyright (C) 2010 - 2026 DUONG DIEU PHAP
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
 Project homepage: https://imageglass.org
 
 This program is free software: you can redistribute it and/or modify
@@ -31,6 +31,11 @@ public sealed class CodecDecodeResult : PhDisposable
     /// Gets or sets the stable codec identifier.
     /// </summary>
     public string CodecId { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets the registered codec that produced the result; set by <see cref="CodecRegistry.DecodeAsync"/>.
+    /// </summary>
+    public ICodec? Codec { get; set; }
 
     /// <summary>
     /// Gets or sets the decoded content kind.
@@ -71,6 +76,11 @@ public sealed class CodecDecodeResult : PhDisposable
     /// Gets or sets a value indicating whether the decoded content carries an embedded color profile.
     /// </summary>
     public bool HasEmbeddedColorProfile { get; set; } = false;
+
+    /// <summary>
+    /// Gets or sets a value indicating whether the pixels carry a display profile their tag cannot describe (a CMYK soft-proof).
+    /// </summary>
+    public bool HasBakedDisplayProfile { get; set; } = false;
 
     /// <summary>
     /// Gets or sets a value indicating whether the viewer should prefer direct rendering for the result.

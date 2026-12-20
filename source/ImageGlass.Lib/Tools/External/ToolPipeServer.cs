@@ -1,6 +1,6 @@
 /*
 ImageGlass - A Fast, Seamless Photo Viewer
-Copyright (C) 2010 - 2026 DUONG DIEU PHAP
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
 Project homepage: https://imageglass.org
 
 This program is free software: you can redistribute it and/or modify
@@ -21,6 +21,7 @@ using ImageGlass.Common;
 using ImageGlass.Common.ServiceProviders;
 using ImageGlass.Common.Types;
 using ImageGlass.SDK.Tools;
+using ImageGlass.UI.Viewer;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -201,12 +202,9 @@ internal sealed class ToolPipeServer : IDisposable
         var req = DeserializePayload<GetPixelBufferRequest>(msg);
         var selectionOnly = req?.SelectionOnly ?? false;
 
-        // Capture the current bitmap on the UI thread.
-        var bitmap = await Dispatcher.UIThread.InvokeAsync(() =>
-        {
-            if (AppAPIProvider.GetViewer() is not { } viewer) return null;
-            return viewer.GetRenderedBitmap(selectionOnly);
-        });
+        // capture on the UI thread, which copies nothing, then copy the pixels off it
+        using var shownState = await Dispatcher.UIThread.InvokeAsync(() => AppAPIProvider.GetViewer()?.CaptureImageState());
+        var bitmap = shownState?.CopyPixels(selectionOnly ? ViewerImageRegion.Selection : ViewerImageRegion.WholeImage);
 
         if (bitmap is null)
         {
@@ -234,12 +232,13 @@ internal sealed class ToolPipeServer : IDisposable
             var mmf = MemoryMappedFile.CreateFromFile(
                 tempPath, FileMode.Open, null,
                 byteCount, MemoryMappedFileAccess.Read);
-            _activeBuffers[tempPath] = (mmf, tempPath);
+            var toolPath = BHelper.GetRealPlatformPath(tempPath);
+            _activeBuffers[toolPath] = (mmf, tempPath);
 
             // Return the mapping metadata the tool needs to open and interpret the buffer.
             SendResponse(msg.RequestId, new GetPixelBufferResponse
             {
-                MmfPath = tempPath,
+                MmfPath = toolPath,
                 Width = bitmap.Width,
                 Height = bitmap.Height,
                 Stride = bitmap.RowBytes,

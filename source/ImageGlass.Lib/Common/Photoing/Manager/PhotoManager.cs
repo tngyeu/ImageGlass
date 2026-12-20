@@ -1,6 +1,6 @@
 ﻿/*
 ImageGlass - A Fast, Seamless Photo Viewer
-Copyright (C) 2010 - 2026 DUONG DIEU PHAP
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
 Project homepage: https://imageglass.org
 
 This program is free software: you can redistribute it and/or modify
@@ -120,6 +120,39 @@ public partial class PhotoManager : PhDisposable
         outputPhoto = Select(safeIndex);
 
         return true;
+    }
+
+
+    /// <summary>
+    /// Selects the photo that takes over from the current one after it left the list.
+    /// </summary>
+    public Photo? SelectReplacementOfCurrent(bool loopBackNavigation)
+    {
+        int targetIndex;
+
+        lock (_lock)
+        {
+            if (Count == 0)
+            {
+                _currentIndex = -1;
+                return null;
+            }
+
+            // the removal shifted the next photo into the slot the current one held
+            targetIndex = CurrentIndex;
+
+            if (targetIndex >= Count)
+            {
+                // the current photo was the last one: loop to the first, else step back
+                targetIndex = loopBackNavigation ? 0 : (int)Count - 1;
+            }
+            else if (targetIndex < 0)
+            {
+                targetIndex = 0;
+            }
+        }
+
+        return Select(targetIndex);
     }
 
 

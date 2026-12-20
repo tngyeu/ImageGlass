@@ -15,6 +15,7 @@ BITMAPINFO
 MONITORINFOEXW
 MonitorFromWindow
 GetMonitorInfo
+GetDpiForMonitor
 GetICMProfile
 CreateDC
 DeleteDC
@@ -36,6 +37,12 @@ CreateIconIndirect
 CreateBitmap
 
 
+GetModuleHandle
+GetProcAddress
+GetCurrentInputMessageSource
+RegisterTouchpadCapableThread
+
+
 SystemParametersInfo
 SYSTEM_PARAMETERS_INFO_ACTION
 
@@ -47,10 +54,38 @@ ShellExecuteEx
 SHELLEXECUTEINFOW
 
 SHChangeNotify
+SHFileOperation
+FO_DELETE
+FILEOPERATION_FLAGS
+StrCmpLogicalW
 
 GetNamedPipeClientProcessId
 
 GetCurrentPackageFullName
 
 
+RegisterApplicationRestart
+
 SetThreadExecutionState
+
+
+EnumPrinters
+PRINTER_INFO_2W
+PRINTER_INFO_4W
+GetDefaultPrinter
+OpenPrinter
+ClosePrinter
+GetPrinter
+DocumentProperties
+DeviceCapabilities
+CreateIC
+GetDeviceCaps
+StartDoc
+DOCINFOW
+StartPage
+EndPage
+EndDoc
+AbortDoc
+StretchDIBits
+SetStretchBltMode
+SetBrushOrgEx

@@ -1,6 +1,6 @@
 ﻿/*
 ImageGlass - A Fast, Seamless Photo Viewer
-Copyright (C) 2010 - 2026 DUONG DIEU PHAP
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
 Project homepage: https://imageglass.org
 
 This program is free software: you can redistribute it and/or modify
@@ -67,5 +67,10 @@ public static class Dir
     /// Logging should not be to the temporary folder, as it is deleted on shutdown
     /// </summary>
     public static string Logs { get; } = "_logs";
+
+    /// <summary>
+    /// Gets the folder name of the custom transition effects.
+    /// </summary>
+    public static string Transitions { get; } = "_transitions";
 
 }

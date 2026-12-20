@@ -1,6 +1,6 @@
 ﻿/*
 ImageGlass - A Fast, Seamless Photo Viewer
-Copyright (C) 2010 - 2026 DUONG DIEU PHAP
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
 Project homepage: https://imageglass.org
 
 This program is free software: you can redistribute it and/or modify
@@ -77,9 +77,28 @@ public record PhotoReadOptions
 
 
     /// <summary>
+    /// Gets, sets whether a decode converts an embedded profile to sRGB instead of applying the display profile, as printing needs.
+    /// </summary>
+    public bool SkipDisplayProfile { get; set; } = false;
+
+
+    /// <summary>
     /// Initializes <see cref="PhotoReadOptions"/> instance.
     /// </summary>
     public PhotoReadOptions()
     {
     }
+
+
+    /// <summary>
+    /// Builds the options from the current user settings; every decode of a listed photo must use these.
+    /// </summary>
+    public static PhotoReadOptions FromConfig(int frameIndex = 0) => new()
+    {
+        FrameIndex = frameIndex,
+        OnlyLoadRawPreview = Core.Config.EnableOnlyLoadRawPreview,
+        OnlyLoadNonRawPreview = Core.Config.EnableOnlyLoadNonRawPreview,
+        PreviewMinWidth = Core.Config.PreviewMinWidth,
+        PreviewMinHeight = Core.Config.PreviewMinHeight,
+    };
 }

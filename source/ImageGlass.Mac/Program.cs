@@ -1,6 +1,6 @@
 ﻿/*
 ImageGlass - A Fast, Seamless Photo Viewer
-Copyright (C) 2010 - 2026 DUONG DIEU PHAP
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
 Project homepage: https://imageglass.org
 
 This program is free software: you can redistribute it and/or modify
@@ -24,6 +24,8 @@ using ImageGlass.Common.Loggers;
 using ImageGlass.Common.ServiceProviders;
 using ImageGlass.Common.ServiceProviders.FileSearchService;
 using ImageGlass.Mac.Common.ServiceProviders;
+using ImageGlass.Mac.Windows;
+using ImageGlass.ViewModels;
 using System;
 
 namespace ImageGlass.Mac;
@@ -46,6 +48,7 @@ sealed class Program
             Core.PreviewProvider = new PhotoPreviewProvider();
             Core.ShellProvider = new MacShellProvider();
             Core.PrintProvider = new MacPrintProvider();
+            Core.UpdateProvider = new MacUpdateProvider();
         });
 
         if (isHandled) return 0;
@@ -80,5 +83,17 @@ sealed class Program
         .With(new SkiaOptions
         {
             MaxGpuResourceSizeBytes = long.MaxValue,
+        })
+        .AfterSetup(builder =>
+        {
+            var app = (App?)builder.Instance;
+            app?.CreateMainWindowFn = () =>
+            {
+                // create main window
+                var mainWindow = new MainWindowMac();
+                mainWindow.DataContext = new MainWindowModel(mainWindow);
+
+                return mainWindow;
+            };
         });
 }

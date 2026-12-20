@@ -1,6 +1,6 @@
 ﻿/*
 ImageGlass - A Fast, Seamless Photo Viewer
-Copyright (C) 2010 - 2026 DUONG DIEU PHAP
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
 Project homepage: https://imageglass.org
 
 This program is free software: you can redistribute it and/or modify
@@ -16,6 +16,8 @@ GNU General Public License for more details.
 You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
+using Avalonia;
+using Avalonia.Platform;
 using D2Phap;
 using ImageGlass.Common;
 using ImageGlass.Common.Localization;
@@ -27,6 +29,7 @@ using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using Windows.Storage;
 using Windows.System.UserProfile;
@@ -36,10 +39,13 @@ namespace ImageGlass.Win32.Common.ServiceProviders;
 public class Win32ShellProvider : PhDisposable, IShellProvider
 {
     private readonly EggShell _shell = new();
-    private static ExplorerView? _foregroundShell = null;
+    private static ShellAppView? _foregroundShell = null;
     private static string _foregroundShellPath = string.Empty;
 
     private static string Win32SearchFileExtension => ".search-ms";
+
+    private const int DELETE_RETRY_TIMEOUT_MS = 1000;
+    private const int DELETE_RETRY_INTERVAL_MS = 50;
 
     /// <summary>
     /// Package container that <c>%LocalAppData%</c> writes are redirected into,
@@ -62,7 +68,7 @@ public class Win32ShellProvider : PhDisposable, IShellProvider
         set
         {
             _foregroundShell = null;
-            _foregroundShell = (ExplorerView?)value;
+            _foregroundShell = (ShellAppView?)value;
 
             try
             {
@@ -103,9 +109,13 @@ public class Win32ShellProvider : PhDisposable, IShellProvider
         var isFromSavedSearch = _foregroundShellPath.EndsWith(Win32SearchFileExtension, StringComparison.OrdinalIgnoreCase);
         var isFromSameDir = inputImageDirPath.Equals(_foregroundShellPath, StringComparison.OrdinalIgnoreCase);
 
+        // a search result lives only in the shell view, so it is the list source whatever the sort setting says
+        var isShellOnlyList = isFromSearchWindow || isFromSavedSearch;
+
         var useForegroundWindow = _foregroundShell is not null
             && !string.IsNullOrEmpty(Core.InputImagePathFromArgs)
-            && (isFromSearchWindow || isFromSavedSearch || isFromSameDir);
+            // a plain folder is enumerable without the shell, so it follows Explorer only when asked to
+            && (isShellOnlyList || (isFromSameDir && Core.Config.EnableExplorerSortOrder));
 
         return useForegroundWindow;
     }
@@ -177,6 +187,15 @@ public class Win32ShellProvider : PhDisposable, IShellProvider
     /// </summary>
     public void DeleteFile(string filePath, bool moveToRecycleBin = true)
     {
+        // a just-cancelled read of the photo can hold the file a moment longer, and the shell would show File In Use (#2513)
+        var retryTime = Stopwatch.StartNew();
+        while (retryTime.ElapsedMilliseconds < DELETE_RETRY_TIMEOUT_MS && File.Exists(filePath))
+        {
+            if (Win32FileOperationApi.TryDeleteFileSilently(filePath, moveToRecycleBin)) return;
+            Thread.Sleep(DELETE_RETRY_INTERVAL_MS);
+        }
+
+        // the last attempt keeps the shell's own error UI, for a file another app keeps open
         var option = moveToRecycleBin ? RecycleOption.SendToRecycleBin : RecycleOption.DeletePermanently;
 
         try
@@ -193,7 +212,7 @@ public class Win32ShellProvider : PhDisposable, IShellProvider
     public void ShowOpenWith(string filePath)
     {
         // Uses the system shell32.dll 'OpenAs_RunDLL' entry point
-        var args = $"shell32.dll,OpenAs_RunDLL {filePath}";
+        var args = $"shell32.dll,OpenAs_RunDLL {GetActualPath(filePath)}";
 
         _ = Process.Start(new ProcessStartInfo
         {
@@ -227,7 +246,7 @@ public class Win32ShellProvider : PhDisposable, IShellProvider
     /// </summary>
     public void SetWallpaper(string filePath)
     {
-        Win32DesktopApi.SetWallpaper(filePath, WallpaperStyle.Current);
+        Win32DesktopApi.SetWallpaper(GetActualPath(filePath), WallpaperStyle.Current);
     }
 
 
@@ -246,6 +265,8 @@ public class Win32ShellProvider : PhDisposable, IShellProvider
     /// </summary>
     public async Task OpenDefaultEditingAppAsync(string filePath, Action? callbackFn = null)
     {
+        filePath = GetActualPath(filePath);
+
         #region Windows 11
         if (Environment.OSVersion.Version.Major == 10
             && Environment.OSVersion.Version.Build >= 22000)
@@ -406,6 +427,12 @@ public class Win32ShellProvider : PhDisposable, IShellProvider
     /// <summary>
     /// <inheritdoc/>
     /// </summary>
+    public bool? IsTouchpadScroll() => Win32WindowApi.IsTouchpadScroll();
+
+
+    /// <summary>
+    /// <inheritdoc/>
+    /// </summary>
     public void DetachIme(nint windowHandle) => Win32ImeApi.DetachIme(windowHandle);
 
 
@@ -425,6 +452,12 @@ public class Win32ShellProvider : PhDisposable, IShellProvider
     /// <inheritdoc/>
     /// </summary>
     public void AllowSleep() => Win32PowerApi.AllowSleep();
+
+
+    /// <summary>
+    /// <inheritdoc/>
+    /// </summary>
+    public Size? GetScreenPhysicalSize(Screen screen) => Win32ScreenApi.GetPhysicalSize(screen);
 
     #endregion // Public Methods
 

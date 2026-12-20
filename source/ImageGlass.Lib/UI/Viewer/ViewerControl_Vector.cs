@@ -1,6 +1,6 @@
 /*
 ImageGlass - A Fast, Seamless Photo Viewer
-Copyright (C) 2010 - 2026 DUONG DIEU PHAP
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
 Project homepage: https://imageglass.org
 
 This program is free software: you can redistribute it and/or modify
@@ -91,12 +91,22 @@ public partial class ViewerControl
                 _svgDocument,
                 _lock,
                 picture => _svgPicture = picture,
-                InvalidateVisual);
+                InvalidateVectorFrame);
             _animator.FrameChanged += Animator_FrameChanged;
             StartAnimator();
         }
 
         return true;
+    }
+
+
+    /// <summary>
+    /// Redraws a new SMIL frame here and in the mirrors.
+    /// </summary>
+    private void InvalidateVectorFrame()
+    {
+        InvalidateVisual();
+        OnRenderStateChanged();
     }
 
 

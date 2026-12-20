@@ -1,6 +1,6 @@
 /*
 ImageGlass - A Fast, Seamless Photo Viewer
-Copyright (C) 2010 - 2026 DUONG DIEU PHAP
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
 Project homepage: https://imageglass.org
 
 This program is free software: you can redistribute it and/or modify
@@ -107,7 +107,8 @@ public partial class GalleryItem : PhToolButton
         e.Cancel = true;
         await photo.LoadMetadataAsync(true);
 
-        if (!ReferenceEquals(DataContext, photo) || !IsPointerOver) return;
+        // the gallery suspends the tooltip service while scrolling
+        if (!ReferenceEquals(DataContext, photo) || !IsPointerOver || !ToolTip.GetServiceEnabled(this)) return;
 
         _tooltipReadyPhoto = photo;
         ToolTip.SetIsOpen(this, true);

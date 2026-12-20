@@ -1,6 +1,6 @@
 ﻿/*
 ImageGlass - A Fast, Seamless Photo Viewer
-Copyright (C) 2010 - 2026 DUONG DIEU PHAP
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
 Project homepage: https://imageglass.org
 
 This program is free software: you can redistribute it and/or modify
@@ -48,7 +48,14 @@ namespace ImageGlass.Common;
 public partial class App : Application
 {
     private static MainWindow? _mainWindow = null;
+    private static Task _updateReconcileTask = Task.CompletedTask;
     private TaskCompletionSource _taskUi = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>
+    /// How long Linux startup waits for the portal-backed system theme before painting anyway.
+    /// Measured at 20-34ms; overshooting it only costs a corrected theme, never the launch.
+    /// </summary>
+    private const int LINUX_SYSTEM_THEME_GRACE_MS = 100;
 
 
     #region Public Properties
@@ -127,11 +134,8 @@ public partial class App : Application
             // set shutdown mode
             desktop.ShutdownMode = ShutdownMode.OnMainWindowClose;
 
-            // get foreground shell
-            if (Core.Config.EnableExplorerSortOrder)
-            {
-                Core.ShellProvider?.ForegroundShell = Core.ShellProvider.GetForegroundWindowView();
-            }
+            // get foreground shell; always captured, since a search window is the only source of its own result list
+            Core.ShellProvider?.ForegroundShell = Core.ShellProvider.GetForegroundWindowView();
 
             // set init image path
             Core.UpdateInitImagePath();
@@ -177,6 +181,9 @@ public partial class App : Application
 
             // an expired license leaves the app in Classic: say so and offer the ways out
             ShowExpiredLicenseNotice();
+
+            // an update that died mid-install would otherwise re-arm itself silently on every launch
+            _ = ReportFailedUpdateAsync();
         }
 
         base.OnFrameworkInitializationCompleted();
@@ -577,7 +584,8 @@ public partial class App : Application
         Core.API = new AppAPIProvider();
 
 
-        // initialize update provider and auto-check
+        // reconcile first and keep the task: the startup UI reports a failed install from it
+        _updateReconcileTask = Core.UpdateProvider.ReconcilePendingUpdateAsync();
         _ = InitializeUpdateProviderAsync();
 
         // an app update can invalidate the launch path baked into an existing registration
@@ -586,14 +594,28 @@ public partial class App : Application
 
 
     /// <summary>
-    /// Initializes the update provider and fires a silent update check.
+    /// Fires the silent update check once the pending-update flag has been reconciled.
     /// </summary>
     private static async Task InitializeUpdateProviderAsync()
     {
-        Core.Update = new UpdateProvider();
+        await _updateReconcileTask;
 
         // silent check handles disabled/interval logic
         _ = await Core.API.RunApiAsync(API.IG_CheckForUpdate, "false");
+    }
+
+
+    /// <summary>
+    /// Reports an install that Windows rejected after shutting the previous session down.
+    /// </summary>
+    private static async Task ReportFailedUpdateAsync()
+    {
+        await _updateReconcileTask;
+
+        if (Core.UpdateProvider.LastApplyFailure is { } failure)
+        {
+            await AppAPIProvider.ShowUpdateFailedAsync(failure);
+        }
     }
 
 
@@ -602,39 +624,58 @@ public partial class App : Application
     /// </summary>
     private async Task ApplyUIConfigsAsync()
     {
-        // update the base styles
-        Core.UpdateBaseResources();
-
-
-        // load theme for the first time
-        // NOTE: on Linux, we skip this because we need to wait for the first ColorValuesChanged event
-        // to get the system dark mode.
-        if (BHelper.OS != OSType.Linux)
+        try
         {
-            var info = PlatformSettings!.GetColorValues();
-            var isSystemDarkMode = info.ThemeVariant == PlatformThemeVariant.Dark;
+            // update the base styles
+            Core.UpdateBaseResources();
 
-            // sync the global: ColorValuesChanged only fires on later OS theme changes, so without
-            // this Core.IsSystemDarkMode would stay at its default and mis-resolve live theme re-applies
-            Core.IsSystemDarkMode = isSystemDarkMode;
 
-            try
+            // Linux resolves the system theme asynchronously, so the first read is a provisional
+            // Light; let ColorValuesChanged correct it first, or a dark desktop flashes light
+            var themeApplied = false;
+            if (BHelper.OS == OSType.Linux)
             {
-                await ApplyThemePackAsync(isSystemDarkMode, info.AccentColor1);
+                await Task.WhenAny(_taskUi.Task, Task.Delay(LINUX_SYSTEM_THEME_GRACE_MS));
+
+                // completing the task is the last thing ApplyThemePackAsync does
+                themeApplied = _taskUi.Task.IsCompleted;
             }
-            catch (Exception ex)
+
+
+            // load theme for the first time
+            if (!themeApplied)
             {
-                var isContinue = await ModalWindow.ShowUnhandledErrorAsync(ex);
-                if (!isContinue) return;
+                var info = PlatformSettings!.GetColorValues();
+                var isSystemDarkMode = info.ThemeVariant == PlatformThemeVariant.Dark;
+
+                // sync the global: ColorValuesChanged only fires on later OS theme changes, so without
+                // this Core.IsSystemDarkMode would stay at its default and mis-resolve live theme re-applies
+                Core.IsSystemDarkMode = isSystemDarkMode;
+
+                try
+                {
+                    await ApplyThemePackAsync(isSystemDarkMode, info.AccentColor1);
+                }
+                catch (Exception ex)
+                {
+                    var isContinue = await ModalWindow.ShowUnhandledErrorAsync(ex);
+                    if (!isContinue) return;
+                }
             }
+
+
+            // initialize Magick decoder on background thread
+            _ = Task.Run(MagickCodec.Initialize);
+
+            // load app language
+            _ = Core.Config.LoadCurrentLanguageAsync();
         }
-
-
-        // initialize Magick decoder on background thread
-        _ = Task.Run(MagickCodec.Initialize);
-
-        // load app language
-        _ = Core.Config.LoadCurrentLanguageAsync();
+        finally
+        {
+            // the main window is gated on this task: leaving it uncompleted starts the app with no
+            // visible window and no error at all, so it must be set on every path out of here
+            _ = _taskUi.TrySetResult();
+        }
     }
 
 

@@ -1,6 +1,6 @@
 ﻿/*
 ImageGlass - A Fast, Seamless Photo Viewer
-Copyright (C) 2010 - 2026 DUONG DIEU PHAP
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
 Project homepage: https://imageglass.org
 
 This program is free software: you can redistribute it and/or modify
@@ -139,6 +139,38 @@ public enum BrowsingMode
     /// so every photo browsed to is displayed in full.
     /// </summary>
     Sequential = 1,
+}
+
+
+/// <summary>
+/// Specifies where and how the image information overlay shows; the names are also language keys.
+/// </summary>
+public enum ImageInfoOverlayMode
+{
+    /// <summary>
+    /// Never shown.
+    /// </summary>
+    Hidden = 0,
+
+    /// <summary>
+    /// Shown in every window mode.
+    /// </summary>
+    Always = 1,
+
+    /// <summary>
+    /// Shown in every window mode, while the pointer is near it.
+    /// </summary>
+    AlwaysAutoHide = 2,
+
+    /// <summary>
+    /// Shown while the window has no title bar: frameless or full screen.
+    /// </summary>
+    Borderless = 3,
+
+    /// <summary>
+    /// Shown while the window has no title bar, and the pointer is near it.
+    /// </summary>
+    BorderlessAutoHide = 4,
 }
 
 

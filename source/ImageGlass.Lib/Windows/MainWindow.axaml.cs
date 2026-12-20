@@ -1,6 +1,6 @@
 ﻿/*
 ImageGlass - A Fast, Seamless Photo Viewer
-Copyright (C) 2010 - 2026 DUONG DIEU PHAP
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
 Project homepage: https://imageglass.org
 
 This program is free software: you can redistribute it and/or modify
@@ -169,6 +169,9 @@ public partial class MainWindow : PhWindow
             // stop slideshow so pre-slideshow config values are restored before saving
             Core.API?.IG_ToggleSlideshow(false);
 
+            // the projectors mirror this window; their settings are already in the config
+            ProjectorToolControl.Manager?.CloseAll();
+
             // stop all external tool processes before saving config
             await Core.ToolRegistry.ExternalTools.StopAllAsync();
 
@@ -268,7 +271,10 @@ public partial class MainWindow : PhWindow
 
     private void Status_Changed(object? sender, EventArgs e)
     {
-        VM.Title = _status.Text;
+        var items = _status.GetItems();
+
+        VM.Title = AppStatusInfo.ToText(items);
+        PART_MainView.PART_ImageInfoOverlay.SetItems(items);
     }
 
 
@@ -313,7 +319,10 @@ public partial class MainWindow : PhWindow
     }
 
 
-    private async Task SaveConfigOnClosingAsync()
+    /// <summary>
+    /// Captures live window/viewer state into config and saves it; also used before a self-update kills us.
+    /// </summary>
+    internal async Task<bool> CaptureAndSaveConfigAsync()
     {
         // 1. save full screen mode; a minimized window reports the state it will restore to
         Core.Config.EnableFullScreen = RestorableWindowState == WindowState.FullScreen;
@@ -334,7 +343,7 @@ public partial class MainWindow : PhWindow
         Core.Config.LastSeenImagePath = Core.Config.EnableLastSeenImage
             ? Core.Photos.CurrentFilePath
             : string.Empty;
-        
+
 
         // persist the current hosted tool's settings, but keep LastOpenedTool intact
         // (IG_CloseTool clears it) so the tool is re-opened on next launch
@@ -343,23 +352,29 @@ public partial class MainWindow : PhWindow
             ToolRegistry.SaveToolSettings(toolToSave);
         }
 
+        return await Core.Config.SaveAsync();
+    }
 
-        // hide the open windows
+
+    private async Task SaveConfigOnClosingAsync()
+    {
+        // On Windows, Hide() can change FullScreen back to Maximized (#2526).
+        var taskConfig = CaptureAndSaveConfigAsync();
+
         Hide();
         App.SettingsWindow?.Hide();
 
 
-        // save config to file
-        var taskConfig = Core.Config.SaveAsync();
-
-
-        // permanently adds the data that is on the Clipboard so that it is available
-        // after the data's original application closes.
+        // keep our clipboard data after exit; flushing data we don't own fails, and Avalonia retries that for ~1 s
         if (Clipboard is not null)
         {
             try
             {
-                await Clipboard.FlushAsync();
+                var ownData = await Clipboard.TryGetInProcessDataAsync();
+                if (ownData is not null)
+                {
+                    await Clipboard.FlushAsync();
+                }
             }
             catch { }
         }

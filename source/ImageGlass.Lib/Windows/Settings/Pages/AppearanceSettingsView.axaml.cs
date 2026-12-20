@@ -1,6 +1,6 @@
 /*
 ImageGlass - A Fast, Seamless Photo Viewer
-Copyright (C) 2010 - 2026 DUONG DIEU PHAP
+Copyright (C) 2010 - 2027 DUONG DIEU PHAP
 Project homepage: https://imageglass.org
 
 This program is free software: you can redistribute it and/or modify
@@ -101,7 +101,7 @@ public partial class AppearanceSettingsView : SettingsPageView
 
         // Viewer background color (group has no heading)
         BindColorPicker(PART_BgColor, ConfigId.BackgroundColor, Core.Theme.Colors.BgColor,
-            LangId.Settings_BackgroundColor, null);
+            LangId._BackgroundColor, null);
 
         BuildThemeSection();
     }
