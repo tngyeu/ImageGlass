@@ -920,6 +920,7 @@ public enum LangId
     Tool_ColorPicker_ChkShowCmykA,
     Tool_ColorPicker_ChkShowCIELabA,
     Tool_ColorPicker_AutoCopyCoordinates,
+    Tool_ColorPicker_HideColorCodes,
     Tool_ColorPicker_AutoCopyCoordinates_Description,
     Tool_ColorPicker_CoordinatesCopied,
     #endregion // Tool: Color picker

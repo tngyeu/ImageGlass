@@ -139,7 +139,13 @@
                     Text="{CompiledBinding #Root.CoordinatesCopyMessage}" />
             </StackPanel>
 
-            <StackPanel Spacing="6">
+            <CheckBox
+                x:Name="PART_HideColorCodes"
+                VerticalAlignment="Center"
+                Click="HideColorCodes_Click"
+                IsChecked="False" />
+
+            <StackPanel IsVisible="{CompiledBinding !#PART_HideColorCodes.IsChecked}" Spacing="6">
                 <!--  RGBA  -->
                 <StackPanel
                     MinWidth="150"
@@ -172,7 +178,7 @@
             </StackPanel>
 
 
-            <StackPanel Spacing="6">
+            <StackPanel IsVisible="{CompiledBinding !#PART_HideColorCodes.IsChecked}" Spacing="6">
                 <!--  HSL  -->
                 <StackPanel
                     MinWidth="150"
@@ -205,7 +211,7 @@
             </StackPanel>
 
 
-            <StackPanel Spacing="6">
+            <StackPanel IsVisible="{CompiledBinding !#PART_HideColorCodes.IsChecked}" Spacing="6">
                 <!--  CMYK  -->
                 <StackPanel
                     MinWidth="200"

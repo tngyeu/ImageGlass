@@ -32,6 +32,12 @@ public partial class ColorPickerConfigJsonContext : JsonSerializerContext { }
 public class ColorPickerConfig() : PhReactive
 {
     /// <summary>
+    /// Hides the six formatted color codes in the picker.
+    /// </summary>
+    public bool HideColorCodes { get; set; }
+
+
+    /// <summary>
     /// Gets, sets whether clicking an image pixel copies its coordinates.
     /// </summary>
     public bool AutoCopyCoordinates

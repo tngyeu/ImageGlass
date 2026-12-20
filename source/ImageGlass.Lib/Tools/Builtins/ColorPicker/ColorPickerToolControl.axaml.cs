@@ -119,9 +119,7 @@ public partial class ColorPickerToolControl : PhControl, IToolControl
             Options.AutoCopyCoordinates = value;
             RaisePropertyChanged(AutoCopyCoordinatesProperty, oldValue, value);
 
-            // Keep the default dictionary before the registry updates it on first use.
-            Core.Config.ToolSettings = Core.Config.ToolSettings;
-            ToolRegistry.SaveToolSettings(this);
+            SavePickerOptions();
         }
     }
     public static readonly DirectProperty<ColorPickerToolControl, bool> AutoCopyCoordinatesProperty =
@@ -302,7 +300,15 @@ public partial class ColorPickerToolControl : PhControl, IToolControl
 
         CopyButtonTooltipText = Core.Lang[LangId._Copy];
         PART_ChkAutoCopyCoordinates.Content = Core.Lang[LangId.Tool_ColorPicker_AutoCopyCoordinates];
+        PART_HideColorCodes.Content = Core.Lang[LangId.Tool_ColorPicker_HideColorCodes];
         ToolTip.SetTip(PART_ChkAutoCopyCoordinates, Core.Lang[LangId.Tool_ColorPicker_AutoCopyCoordinates_Description]);
+    }
+
+
+    private void HideColorCodes_Click(object? sender, RoutedEventArgs e)
+    {
+        Options.HideColorCodes = PART_HideColorCodes.IsChecked == true;
+        SavePickerOptions();
     }
 
 
@@ -366,6 +372,14 @@ public partial class ColorPickerToolControl : PhControl, IToolControl
 
 
     #region Control Methods
+
+    private void SavePickerOptions()
+    {
+        // Keep the default dictionary before the registry updates it on first use.
+        Core.Config.ToolSettings = Core.Config.ToolSettings;
+        ToolRegistry.SaveToolSettings(this);
+    }
+
 
     private async Task CopyWithFeedbackAsync(string? value)
     {
@@ -444,6 +458,7 @@ public partial class ColorPickerToolControl : PhControl, IToolControl
         {
             var oldAutoCopyCoordinates = AutoCopyCoordinates;
             Settings = settings;
+            PART_HideColorCodes.IsChecked = Options.HideColorCodes;
             RaisePropertyChanged(AutoCopyCoordinatesProperty, oldAutoCopyCoordinates, AutoCopyCoordinates);
         }
     }
@@ -472,6 +487,7 @@ public partial class ColorPickerToolControl : PhControl, IToolControl
         if (result == DialogExitCode.OK)
         {
             window.ResultConfig.AutoCopyCoordinates = AutoCopyCoordinates;
+            window.ResultConfig.HideColorCodes = Options.HideColorCodes;
             Settings = window.ResultConfig;
             RaiseColorFormatPropertiesChanged();
         }
