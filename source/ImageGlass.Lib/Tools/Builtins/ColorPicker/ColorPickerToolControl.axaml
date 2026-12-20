@@ -108,7 +108,7 @@
 
 
         <StackPanel VerticalAlignment="Center" Orientation="Horizontal" Spacing="6">
-            <TextBlock VerticalAlignment="Center" Opacity="0.6" Text="Java getRGB()" />
+            <TextBlock VerticalAlignment="Center" Opacity="0.6" Text="ARGB (Int32)" />
             <ui:PhTextBox
                 x:Name="PART_JavaRgb"
                 Width="112"
