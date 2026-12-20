@@ -11,7 +11,7 @@
     d:DesignHeight="450"
     d:DesignWidth="800"
     x:Name="Root"
-    Padding="6,12">
+    Padding="6,3">
 
     <ui:PhControl.Resources>
         <cv:ColorToBrushConverter x:Key="ColorToBrushConverter" />
@@ -21,9 +21,9 @@
     <WrapPanel
         HorizontalAlignment="Center"
         VerticalAlignment="Center"
-        ItemSpacing="24"
+        ItemSpacing="12"
         ItemsAlignment="Center"
-        LineSpacing="6"
+        LineSpacing="3"
         Orientation="Horizontal">
 
         <!--  Color Preview  -->
@@ -74,7 +74,7 @@
                 <!--  Selected color and coordinates  -->
                 <ui:PhToolButton
                     x:Name="PART_BtnCopyCoordinates"
-                    MinWidth="100"
+                    MinWidth="84"
                     Padding="4"
                     HorizontalContentAlignment="Center"
                     VerticalContentAlignment="Center"
@@ -93,7 +93,7 @@
 
                 <!--  Current color  -->
                 <Border
-                    MinWidth="100"
+                    MinWidth="84"
                     Padding="4"
                     Background="{CompiledBinding #Root.CurrentColor, Converter={StaticResource ColorToBrushConverter}}">
                     <TextBlock
@@ -107,143 +107,126 @@
         </Border>
 
 
-        <!--  Color Codes  -->
-        <WrapPanel
-            ItemSpacing="24"
-            LineSpacing="6"
-            Orientation="Horizontal">
+        <StackPanel VerticalAlignment="Center" Orientation="Horizontal" Spacing="6">
+            <TextBlock VerticalAlignment="Center" Opacity="0.6" Text="Java getRGB()" />
+            <ui:PhTextBox
+                x:Name="PART_JavaRgb"
+                Width="112"
+                Padding="6,2"
+                VerticalContentAlignment="Center"
+                Cursor="Hand"
+                FontFamily="{x:Static tp:Const.FONT_CODE}"
+                IsEnabled="{CompiledBinding #Root.HasSelectedPoint}"
+                IsReadOnly="True"
+                ToolTip.Tip="{CompiledBinding #Root.CopyButtonTooltipText}" />
+        </StackPanel>
 
-            <StackPanel VerticalAlignment="Center" Spacing="2">
-                <TextBlock Opacity="0.6" Text="Java getRGB()" />
-                <ui:PhTextBox
-                    x:Name="PART_JavaRgb"
-                    MinWidth="120"
-                    Padding="6,2"
-                    FontFamily="{x:Static tp:Const.FONT_CODE}"
-                    Cursor="Hand"
-                    IsEnabled="{CompiledBinding #Root.HasSelectedPoint}"
-                    IsReadOnly="True"
-                    ToolTip.Tip="{CompiledBinding #Root.CopyButtonTooltipText}" />
-            </StackPanel>
+        <CheckBox
+            x:Name="PART_ChkAutoCopyCoordinates"
+            VerticalAlignment="Center"
+            IsChecked="{CompiledBinding #Root.AutoCopyCoordinates, Mode=TwoWay}" />
+        <CheckBox
+            x:Name="PART_HideColorCodes"
+            VerticalAlignment="Center"
+            Click="HideColorCodes_Click"
+            IsChecked="False" />
 
-            <!--  Coordinate copy options and feedback  -->
-            <StackPanel
-                MinWidth="150"
-                VerticalAlignment="Center"
-                Spacing="2">
-                <CheckBox
-                    x:Name="PART_ChkAutoCopyCoordinates"
-                    IsChecked="{CompiledBinding #Root.AutoCopyCoordinates, Mode=TwoWay}" />
-                <TextBlock
-                    FontSize="{x:Static, tp:Const.FONT_SIZE_SMALL}"
-                    Text="{CompiledBinding #Root.CoordinatesCopyMessage}" />
-            </StackPanel>
+        <!--  RGBA  -->
+        <StackPanel
+            IsVisible="{CompiledBinding !#PART_HideColorCodes.IsChecked}"
+            VerticalAlignment="Center"
+            Orientation="Horizontal"
+            Spacing="2">
+            <TextBlock Opacity="0.6" Text="RGBA" />
+            <ui:PhToolButton
+                Padding="4,0"
+                VerticalContentAlignment="Center"
+                Click="ButtonCopy_Click"
+                Content="{CompiledBinding #Root.ColorRGB}"
+                ToolTip.Tip="{CompiledBinding #Root.CopyButtonTooltipText}" />
+        </StackPanel>
 
-            <CheckBox
-                x:Name="PART_HideColorCodes"
-                VerticalAlignment="Center"
-                Click="HideColorCodes_Click"
-                IsChecked="False" />
+        <!--  HEX  -->
+        <StackPanel
+            IsVisible="{CompiledBinding !#PART_HideColorCodes.IsChecked}"
+            VerticalAlignment="Center"
+            Orientation="Horizontal"
+            Spacing="2">
+            <TextBlock Opacity="0.6" Text="HEX" />
+            <ui:PhToolButton
+                Padding="4,0"
+                VerticalContentAlignment="Center"
+                Click="ButtonCopy_Click"
+                Content="{CompiledBinding #Root.ColorHEX}"
+                ToolTip.Tip="{CompiledBinding #Root.CopyButtonTooltipText}" />
+        </StackPanel>
 
-            <StackPanel IsVisible="{CompiledBinding !#PART_HideColorCodes.IsChecked}" Spacing="6">
-                <!--  RGBA  -->
-                <StackPanel
-                    MinWidth="150"
-                    VerticalAlignment="Center"
-                    Orientation="Horizontal"
-                    Spacing="2">
-                    <TextBlock Opacity="0.6" Text="RGBA" />
-                    <ui:PhToolButton
-                        Padding="4,0"
-                        VerticalContentAlignment="Center"
-                        Click="ButtonCopy_Click"
-                        Content="{CompiledBinding #Root.ColorRGB}"
-                        ToolTip.Tip="{CompiledBinding #Root.CopyButtonTooltipText}" />
-                </StackPanel>
+        <!--  HSL  -->
+        <StackPanel
+            IsVisible="{CompiledBinding !#PART_HideColorCodes.IsChecked}"
+            VerticalAlignment="Center"
+            Orientation="Horizontal"
+            Spacing="2">
+            <TextBlock Opacity="0.6" Text="HSL" />
+            <ui:PhToolButton
+                Padding="4,0"
+                VerticalContentAlignment="Center"
+                Click="ButtonCopy_Click"
+                Content="{CompiledBinding #Root.ColorHSL}"
+                ToolTip.Tip="{CompiledBinding #Root.CopyButtonTooltipText}" />
+        </StackPanel>
 
-                <!--  HEX  -->
-                <StackPanel
-                    MinWidth="150"
-                    VerticalAlignment="Center"
-                    Orientation="Horizontal"
-                    Spacing="2">
-                    <TextBlock Opacity="0.6" Text="HEX" />
-                    <ui:PhToolButton
-                        Padding="4,0"
-                        VerticalContentAlignment="Center"
-                        Click="ButtonCopy_Click"
-                        Content="{CompiledBinding #Root.ColorHEX}"
-                        ToolTip.Tip="{CompiledBinding #Root.CopyButtonTooltipText}" />
-                </StackPanel>
-            </StackPanel>
+        <!--  HSV  -->
+        <StackPanel
+            IsVisible="{CompiledBinding !#PART_HideColorCodes.IsChecked}"
+            VerticalAlignment="Center"
+            Orientation="Horizontal"
+            Spacing="2">
+            <TextBlock Opacity="0.6" Text="HSV" />
+            <ui:PhToolButton
+                Padding="4,0"
+                VerticalContentAlignment="Center"
+                Click="ButtonCopy_Click"
+                Content="{CompiledBinding #Root.ColorHSV}"
+                ToolTip.Tip="{CompiledBinding #Root.CopyButtonTooltipText}" />
+        </StackPanel>
 
+        <!--  CMYK  -->
+        <StackPanel
+            IsVisible="{CompiledBinding !#PART_HideColorCodes.IsChecked}"
+            VerticalAlignment="Center"
+            Orientation="Horizontal"
+            Spacing="2">
+            <TextBlock Opacity="0.6" Text="CMYK" />
+            <ui:PhToolButton
+                Padding="4,0"
+                VerticalContentAlignment="Center"
+                Click="ButtonCopy_Click"
+                Content="{CompiledBinding #Root.ColorCMYK}"
+                ToolTip.Tip="{CompiledBinding #Root.CopyButtonTooltipText}" />
+        </StackPanel>
 
-            <StackPanel IsVisible="{CompiledBinding !#PART_HideColorCodes.IsChecked}" Spacing="6">
-                <!--  HSL  -->
-                <StackPanel
-                    MinWidth="150"
-                    VerticalAlignment="Center"
-                    Orientation="Horizontal"
-                    Spacing="2">
-                    <TextBlock Opacity="0.6" Text="HSL" />
-                    <ui:PhToolButton
-                        Padding="4,0"
-                        VerticalContentAlignment="Center"
-                        Click="ButtonCopy_Click"
-                        Content="{CompiledBinding #Root.ColorHSL}"
-                        ToolTip.Tip="{CompiledBinding #Root.CopyButtonTooltipText}" />
-                </StackPanel>
+        <!--  CIELAB  -->
+        <StackPanel
+            IsVisible="{CompiledBinding !#PART_HideColorCodes.IsChecked}"
+            VerticalAlignment="Center"
+            Orientation="Horizontal"
+            Spacing="2">
+            <TextBlock Opacity="0.6" Text="CIELAB" />
+            <ui:PhToolButton
+                Padding="4,0"
+                VerticalContentAlignment="Center"
+                Click="ButtonCopy_Click"
+                Content="{CompiledBinding #Root.ColorCIELAB}"
+                ToolTip.Tip="{CompiledBinding #Root.CopyButtonTooltipText}" />
+        </StackPanel>
 
-                <!--  HSV  -->
-                <StackPanel
-                    MinWidth="150"
-                    VerticalAlignment="Center"
-                    Orientation="Horizontal"
-                    Spacing="2">
-                    <TextBlock Opacity="0.6" Text="HSV" />
-                    <ui:PhToolButton
-                        Padding="4,0"
-                        VerticalContentAlignment="Center"
-                        Click="ButtonCopy_Click"
-                        Content="{CompiledBinding #Root.ColorHSV}"
-                        ToolTip.Tip="{CompiledBinding #Root.CopyButtonTooltipText}" />
-                </StackPanel>
-            </StackPanel>
-
-
-            <StackPanel IsVisible="{CompiledBinding !#PART_HideColorCodes.IsChecked}" Spacing="6">
-                <!--  CMYK  -->
-                <StackPanel
-                    MinWidth="200"
-                    VerticalAlignment="Center"
-                    Orientation="Horizontal"
-                    Spacing="2">
-                    <TextBlock Opacity="0.6" Text="CMYK" />
-                    <ui:PhToolButton
-                        Padding="4,0"
-                        VerticalContentAlignment="Center"
-                        Click="ButtonCopy_Click"
-                        Content="{CompiledBinding #Root.ColorCMYK}"
-                        ToolTip.Tip="{CompiledBinding #Root.CopyButtonTooltipText}" />
-                </StackPanel>
-
-                <!--  CIELAB  -->
-                <StackPanel
-                    MinWidth="200"
-                    VerticalAlignment="Center"
-                    Orientation="Horizontal"
-                    Spacing="2">
-                    <TextBlock Opacity="0.6" Text="CIELAB" />
-                    <ui:PhToolButton
-                        Padding="4,0"
-                        VerticalContentAlignment="Center"
-                        Click="ButtonCopy_Click"
-                        Content="{CompiledBinding #Root.ColorCIELAB}"
-                        ToolTip.Tip="{CompiledBinding #Root.CopyButtonTooltipText}" />
-                </StackPanel>
-            </StackPanel>
-
-        </WrapPanel>
+        <TextBlock
+            Width="122"
+            VerticalAlignment="Center"
+            FontSize="{x:Static, tp:Const.FONT_SIZE_SMALL}"
+            Text="{CompiledBinding #Root.CoordinatesCopyMessage}"
+            TextTrimming="CharacterEllipsis" />
 
     </WrapPanel>
 </ui:PhControl>

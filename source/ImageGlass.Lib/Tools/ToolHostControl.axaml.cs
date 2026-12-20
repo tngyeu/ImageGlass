@@ -17,6 +17,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 using Avalonia;
+using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -205,6 +206,10 @@ public partial class ToolHostControl : PhControl
         ToolIcon = Resx.GetIcon(newTool.ToolIcon);
 
         // open the tool
+        var compact = newTool is ColorPickerToolControl;
+        PART_ToolActions.Orientation = compact ? Orientation.Horizontal : Orientation.Vertical;
+        PART_ToolActions.VerticalAlignment = compact ? VerticalAlignment.Center : VerticalAlignment.Top;
+        Grid.SetColumn(PART_ToolActions, compact ? 1 : 0);
         Tool = newTool;
         IsContentVisible = true;
 
